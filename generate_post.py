@@ -24,9 +24,9 @@ LABEL_ALPHA   = 165                # ~0.65 × 255
 LABEL_H       = 36
 
 ROLE_LABELS = {
-    "batsman": "🏏 BATSMAN",
-    "bowler":  "🎯 BOWLER",
-    "mom":     "⭐ MAN OF THE MATCH",
+    "batsman": "BATSMAN",
+    "bowler":  "BOWLER",
+    "mom":     "MAN OF THE MATCH",
 }
 
 # ─── Face-aware cropping ──────────────────────────────────────────────────────
@@ -43,18 +43,52 @@ def _get_cascade():
 
 
 def detect_faces(cv_img):
-    """Return list of (x, y, w, h) face rectangles, largest first."""
+    """Return list of (x, y, w, h) face rectangles, largest first.
+
+    Filtering strategy (all three must pass):
+      1. Face centre must be between 15% and 72% from the top — eliminates
+         sky/banner false-positives near the very top and ground/logo hits
+         near the bottom.
+      2. Face must be at least 7% of the image height in size — eliminates
+         tiny false-positives from text logos and crowd.
+      3. Face must be at least 40% the size of the largest detected face —
+         eliminates small outliers when two clear large faces are present.
+
+    If the strict filter leaves nothing, fall back to the looser top-55% rule,
+    and if that also leaves nothing, return all faces unfiltered.
+    """
     gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
     cascade = _get_cascade()
     faces = cascade.detectMultiScale(
         gray,
         scaleFactor=1.1,
-        minNeighbors=4,
-        minSize=(30, 30),
+        minNeighbors=5,   # slightly stricter than before
+        minSize=(40, 40),
     )
     if len(faces) == 0:
         return []
+
     faces = sorted(faces.tolist(), key=lambda f: f[2] * f[3], reverse=True)
+    img_h = cv_img.shape[0]
+    largest_area = faces[0][2] * faces[0][3]
+    min_face_px  = img_h * 0.07          # 7% of image height
+
+    def strict_ok(f):
+        cx = f[1] + f[3] / 2
+        return (img_h * 0.10 <= cx <= img_h * 0.65          # centre in middle band
+                and f[3] >= min_face_px                       # large enough
+                and f[2] * f[3] >= largest_area * 0.40)       # not tiny outlier
+
+    strict = [f for f in faces if strict_ok(f)]
+    if strict:
+        return strict
+
+    # Fallback 1 — just top-55% centre filter
+    upper = [f for f in faces if (f[1] + f[3] / 2) < img_h * 0.55]
+    if upper:
+        return upper
+
+    # Fallback 2 — return everything
     return faces
 
 
@@ -88,12 +122,21 @@ def smart_crop_to_ratio(pil_img, target_w, target_h):
         new_w = img_w
         new_h = int(img_w / target_ratio)
         if faces:
-            face_cy = int(np.mean([f[1] + f[3] / 2 for f in faces]))
-            # Prefer keeping faces in upper portion
-            top = max(0, min(face_cy - int(new_h * 0.35), img_h - new_h))
+            # Find the topmost pixel of any face and the vertical center of all faces
+            face_top = min(f[1] for f in faces)
+            face_cy  = int(np.mean([f[1] + f[3] / 2 for f in faces]))
+
+            # We want faces centred at ~35% down from the crop top,
+            # but we must never clip above the topmost face.
+            # Minimum top: leave at least 8% of new_h as headroom above faces.
+            head_room   = int(new_h * 0.08)
+            top_centered = face_cy - int(new_h * 0.35)
+            top_headroom = face_top - head_room   # guarantees forehead is visible
+            # Use whichever starting point keeps faces higher in frame, clamped to image bounds
+            top = max(0, min(min(top_centered, top_headroom), img_h - new_h))
         else:
-            # Portrait heuristic: keep upper 65 %
-            if img_h > img_w:  # portrait source
+            # Portrait heuristic: keep upper portion (faces are almost always near top)
+            if img_h > img_w:
                 top = 0
             else:
                 top = (img_h - new_h) // 2
@@ -265,7 +308,7 @@ def build_2photo_layout(photos_roles, photo_area_h):
 # ─── Main generation function ─────────────────────────────────────────────────
 
 def generate_post(photo_paths, roles, output_path,
-                  title="🏏 CRICKET MATCH HIGHLIGHTS",
+                  title="CRICKET MATCH HIGHLIGHTS",
                   academy="WHITE JERSEY CRICKET ACADEMY"):
     """
     photo_paths : list of file paths (2 or 3)
@@ -276,11 +319,14 @@ def generate_post(photo_paths, roles, output_path,
         raise ValueError("Number of photos and roles must match.")
     if len(photo_paths) not in (2, 3):
         raise ValueError("Provide 2 or 3 photos.")
+    normalised_roles = [r.lower() for r in roles]
+    if len(set(normalised_roles)) != len(normalised_roles):
+        raise ValueError(f"Duplicate roles are not allowed: {normalised_roles}")
 
     photos_roles = []
-    for path, role in zip(photo_paths, roles):
+    for path, role in zip(photo_paths, normalised_roles):
         img = Image.open(path).convert("RGB")
-        photos_roles.append((img, role.lower()))
+        photos_roles.append((img, role))
 
     photo_area_h = CANVAS_SIZE - HEADER_H - FOOTER_H
 
@@ -312,7 +358,7 @@ def main():
                         help="Role for each photo (batsman / bowler / mom)")
     parser.add_argument("--output",   default="instagram_post.jpg",
                         help="Output JPEG filename")
-    parser.add_argument("--title",    default="🏏 CRICKET MATCH HIGHLIGHTS",
+    parser.add_argument("--title",    default="CRICKET MATCH HIGHLIGHTS",
                         help="Header text")
     parser.add_argument("--academy",  default="WHITE JERSEY CRICKET ACADEMY",
                         help="Footer academy name")

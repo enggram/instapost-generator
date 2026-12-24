@@ -1,0 +1,10 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    "2-photo batch role assignment — batch_generate.py assigns [\"batsman\", \"mom\"] to 2-photo sets, but the spec says the 2-photo case is batsman == MOM, so the second photo is the bowler. The bowler photo gets mislabeled as MOM. Fix: use [\"mom\", \"bowler\"] (or [\"batsman\", \"bowler\"]) for the 2-photo case.",
+    "Portrait fallback anchors to top — in smart_crop_to_ratio, when source is taller than target ratio and no face is detected and source is portrait, top = 0. Any subject not at the very top of frame gets cropped out. Fix: replace with top = (img_h - new_h) // 2, consistent with the landscape-source fallback.",
+    "Duplicate role validation missing — generate_post and the CLI both accept duplicate role values. build_3photo_layout's slot_map silently overwrites duplicate roles, causing the wrong image to be placed with no error. Fix: add a guard if len(set(roles)) != len(roles): raise ValueError(...) in generate_post.",
+    "Emoji in role labels may render as boxes on headless Linux — ROLE_LABELS uses Unicode emoji and _load_font falls back to ImageFont.load_default() when no system font is found. Consider emoji-free fallback text or bundling a font file."
+  ],
+  "reviewDoc": "/Users/ramk/Sites/Instapost-generator/.agents/tasks/review.md"
+}
