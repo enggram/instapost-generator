@@ -13,26 +13,17 @@ pinned: false
 
 Generate a 1080×1080 Instagram-ready collage from 2–3 cricket match photos (Batsman, Bowler, Man of the Match). The app detects faces to keep them visible, handles landscape and portrait inputs, and deletes all uploaded files from the server immediately after the post is generated.
 
-## Deploy to Hugging Face Spaces (free)
+## Deploy to Render.com (free, no credit card)
 
-1. Create a free account at <https://huggingface.co>.
-2. Click **New Space** → choose **Gradio** as the SDK → name it `cricket-post-generator`.
-3. Clone the Space repo:
-   ```bash
-   git clone https://huggingface.co/spaces/YOUR_USERNAME/cricket-post-generator
-   ```
-4. Copy all project files into the cloned folder:
-   ```bash
-   cp -r /path/to/Instapost-generator/. cricket-post-generator/
-   ```
-5. Push to Hugging Face:
-   ```bash
-   cd cricket-post-generator
-   git add .
-   git commit -m "initial: cricket post generator"
-   git push
-   ```
-6. The Space builds automatically in ~2 minutes. Share the URL — `https://huggingface.co/spaces/YOUR_USERNAME/cricket-post-generator` — with your users.
+1. Push this project to a GitHub repo (public or private)
+2. Go to https://render.com → New → Web Service
+3. Connect your GitHub repo
+4. Settings auto-detected from render.yaml:
+   - Build: `pip install -r requirements.txt`
+   - Start: `gunicorn app:app --workers 2 --timeout 120`
+5. Click Deploy — live in ~3 minutes at https://cricket-post-generator.onrender.com
+
+Note: Free tier sleeps after 15min inactivity. First visit after sleep takes ~30 seconds to wake up.
 
 ## Local usage (CLI)
 

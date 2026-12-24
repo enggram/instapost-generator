@@ -1,26 +1,36 @@
 #!/usr/bin/env python3
 """
-Cricket Instagram Post Generator – Gradio web UI
-Deploy to Hugging Face Spaces (SDK: Gradio).
+Cricket Instagram Post Generator – Flask web UI
+Deploy to Render.com or any WSGI host.
 """
 
 import os
+import uuid
 import tempfile
 import threading
 import time
+import pathlib
 
-import gradio as gr
+from flask import Flask, request, jsonify, send_file, render_template
+from werkzeug.utils import secure_filename
 
 from generate_post import generate_post
 
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
+
+app = Flask(__name__)
+
+PREVIEWS_DIR = pathlib.Path("/tmp/previews")
+PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------------------
 # Cleanup helper
 # ---------------------------------------------------------------------------
 
-def delayed_delete(*paths, delay=60):
-    """Delete files after `delay` seconds (gives browser time to download)."""
-    def _delete():
+def delayed_delete(*paths, delay=5):
+    def _run():
         time.sleep(delay)
         for p in paths:
             try:
@@ -28,121 +38,110 @@ def delayed_delete(*paths, delay=60):
                     os.remove(p)
             except Exception:
                 pass
-    threading.Thread(target=_delete, daemon=True).start()
-
+    threading.Thread(target=_run, daemon=True).start()
 
 # ---------------------------------------------------------------------------
-# Generation logic
+# Routes
 # ---------------------------------------------------------------------------
 
-def generate(photo1, role1, photo2, role2, photo3, role3, title, academy):
-    """Collect uploads, validate, call generate_post, schedule cleanup."""
-    # Collect non-empty photos/roles
-    pairs = []
-    for photo, role in [(photo1, role1), (photo2, role2), (photo3, role3)]:
-        if photo is not None:
-            pairs.append((photo, role))
+@app.route("/", methods=["GET"])
+def index():
+    return render_template("index.html")
 
-    if len(pairs) < 2:
-        raise gr.Error("Please upload at least 2 photos.")
-    if len(pairs) > 3:
-        raise gr.Error("Please upload at most 3 photos.")
 
-    roles_used = [r for _, r in pairs]
-    if len(set(roles_used)) != len(roles_used):
-        raise gr.Error(
-            f"Duplicate roles are not allowed. You selected: {roles_used}. "
-            "Each photo must have a unique role."
-        )
-
-    photo_paths = [p for p, _ in pairs]
-    roles       = [r for _, r in pairs]
-
+@app.route("/generate", methods=["POST"])
+def generate():
+    temp_input_paths = []
+    output_path = None
     try:
-        tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
-        output_path = tmp.name
-        tmp.close()
+        pairs = []
+        for i in (1, 2, 3):
+            file_key = f"photo{i}"
+            role_key = f"role{i}"
+            f = request.files.get(file_key)
+            role = request.form.get(role_key, "").strip()
+            if f and f.filename:
+                # Save to a unique temp file
+                suffix = pathlib.Path(secure_filename(f.filename)).suffix or ".jpg"
+                tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+                tmp.close()
+                f.save(tmp.name)
+                temp_input_paths.append(tmp.name)
+                pairs.append((tmp.name, role))
 
-        generate_post(photo_paths, roles, output_path,
-                      title=title.strip() or "CRICKET MATCH HIGHLIGHTS",
-                      academy=academy.strip() or "WHITE JERSEY CRICKET ACADEMY")
+        # Validate count
+        if len(pairs) < 2:
+            return jsonify({"error": "Please upload at least 2 photos."}), 400
+        if len(pairs) > 3:
+            return jsonify({"error": "Please upload at most 3 photos."}), 400
+
+        # Validate no duplicate roles
+        roles = [r for _, r in pairs]
+        if len(set(roles)) != len(roles):
+            return jsonify({"error": f"Duplicate roles are not allowed: {roles}. Each photo must have a unique role."}), 400
+
+        photo_paths = [p for p, _ in pairs]
+
+        title = request.form.get("title", "CRICKET MATCH HIGHLIGHTS").strip() or "CRICKET MATCH HIGHLIGHTS"
+        academy = request.form.get("academy", "WHITE JERSEY CRICKET ACADEMY").strip() or "WHITE JERSEY CRICKET ACADEMY"
+
+        # Unique output file
+        filename = f"{uuid.uuid4().hex}.jpg"
+        output_path = str(PREVIEWS_DIR / filename)
+
+        generate_post(photo_paths, roles, output_path, title=title, academy=academy)
+
+        # Schedule preview deletion after 120 seconds
+        delayed_delete(output_path, delay=120)
+
+        return jsonify({"preview_url": f"/preview/{filename}", "filename": filename})
+
     except Exception as exc:
-        delayed_delete(*photo_paths)
-        raise gr.Error(f"Generation failed: {exc}")
+        return jsonify({"error": f"Generation failed: {exc}"}), 500
 
-    # Schedule deletion of inputs + output
-    delayed_delete(*photo_paths, output_path)
+    finally:
+        # Always delete input temp files
+        for p in temp_input_paths:
+            try:
+                if p and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
 
-    return output_path, output_path
+
+@app.route("/preview/<filename>", methods=["GET"])
+def preview(filename):
+    # Basic path traversal guard
+    safe_name = pathlib.Path(filename).name
+    file_path = PREVIEWS_DIR / safe_name
+    if not file_path.exists():
+        return jsonify({"error": "Preview not found or expired."}), 404
+    response = send_file(str(file_path), mimetype="image/jpeg")
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    return response
+
+
+@app.route("/download/<filename>", methods=["POST"])
+def download(filename):
+    safe_name = pathlib.Path(filename).name
+    file_path = PREVIEWS_DIR / safe_name
+    if not file_path.exists():
+        return jsonify({"error": "File not found or expired."}), 404
+    response = send_file(
+        str(file_path),
+        mimetype="image/jpeg",
+        as_attachment=True,
+        download_name="cricket_post.jpg",
+    )
+    response.headers["Content-Disposition"] = 'attachment; filename="cricket_post.jpg"'
+    delayed_delete(str(file_path), delay=5)
+    return response
 
 
 # ---------------------------------------------------------------------------
-# UI
+# Entry point
 # ---------------------------------------------------------------------------
-
-with gr.Blocks(title="Cricket Instagram Post Generator") as demo:
-    gr.Markdown(
-        """
-        # 🏏 Cricket Instagram Post Generator
-        Upload **2 or 3** match photos to generate a **1080×1080 Instagram post**.
-        Each photo needs a unique role. Photos are deleted from the server after download.
-        """
-    )
-
-    with gr.Row():
-        with gr.Column():
-            gr.Markdown("### 📷 Photo Uploads")
-
-            with gr.Row():
-                photo1 = gr.Image(type="filepath", label="Photo 1 (required)")
-                role1  = gr.Dropdown(
-                    choices=["batsman", "bowler", "mom"],
-                    value="batsman",
-                    label="Role for Photo 1",
-                )
-
-            with gr.Row():
-                photo2 = gr.Image(type="filepath", label="Photo 2 (required)")
-                role2  = gr.Dropdown(
-                    choices=["batsman", "bowler", "mom"],
-                    value="bowler",
-                    label="Role for Photo 2",
-                )
-
-            with gr.Row():
-                photo3 = gr.Image(type="filepath", label="Photo 3 (optional)")
-                role3  = gr.Dropdown(
-                    choices=["batsman", "bowler", "mom"],
-                    value="mom",
-                    label="Role for Photo 3",
-                )
-
-            gr.Markdown("### 📝 Match Details")
-
-            title   = gr.Textbox(
-                label="Match Title",
-                value="CRICKET MATCH HIGHLIGHTS",
-                placeholder="e.g. CHAMPIONSHIP FINAL 2025",
-            )
-            academy = gr.Textbox(
-                label="Academy Name",
-                value="WHITE JERSEY CRICKET ACADEMY",
-                placeholder="e.g. MY CRICKET ACADEMY",
-            )
-
-            generate_btn = gr.Button("🏏 Generate Instagram Post", variant="primary")
-
-        with gr.Column():
-            gr.Markdown("### 🖼 Output")
-            preview  = gr.Image(label="Generated Post (1080×1080)", type="filepath")
-            download = gr.File(label="⬇ Download Post")
-
-    generate_btn.click(
-        fn=generate,
-        inputs=[photo1, role1, photo2, role2, photo3, role3, title, academy],
-        outputs=[preview, download],
-    )
-
 
 if __name__ == "__main__":
-    demo.launch()
+    app.run(debug=False, host="0.0.0.0", port=5000)
