@@ -10,7 +10,7 @@ import sys
 import os
 import numpy as np
 import cv2
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter, ImageEnhance
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -86,58 +86,95 @@ def detect_faces(cv_img):
     return faces
 
 
-def smart_crop_to_ratio(pil_img, target_w, target_h):
+def crop_to_ratio(pil_img, target_ratio):
     """
-    Crop pil_img to match target_w:target_h aspect ratio using face detection,
-    then resize to (target_w, target_h). Never stretches.
+    Crop pil_img (no resizing) to the given width/height ratio, positioning the
+    crop around detected faces so heads are never cut off.
     """
     img_w, img_h = pil_img.size
-    target_ratio = target_w / target_h
     src_ratio    = img_w / img_h
 
-    # --- Face detection on the original image (via OpenCV) ---
     cv_img = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
     faces  = detect_faces(cv_img)
 
-    # Decide crop box
+    if abs(src_ratio - target_ratio) < 1e-6:
+        return pil_img
+
     if src_ratio > target_ratio:
-        # Image is wider than needed → crop sides
-        new_w = int(img_h * target_ratio)
+        # Photo is wider than needed -> crop sides, centred on the faces
+        new_w = int(round(img_h * target_ratio))
         new_h = img_h
         if faces:
-            # Centre crop around face cluster
-            face_cx = int(np.mean([f[0] + f[2] / 2 for f in faces]))
+            x0 = min(f[0] for f in faces)
+            x1 = max(f[0] + f[2] for f in faces)
+            face_cx = (x0 + x1) // 2
             left = max(0, min(face_cx - new_w // 2, img_w - new_w))
         else:
             left = (img_w - new_w) // 2
         top = 0
     else:
-        # Image is taller than needed → crop vertically
+        # Photo is taller than needed -> crop top/bottom, keeping headroom
         new_w = img_w
-        new_h = int(img_w / target_ratio)
+        new_h = int(round(img_w / target_ratio))
         if faces:
-            # Find the topmost pixel of any face and the vertical center of all faces
             face_top = min(f[1] for f in faces)
             face_cy  = int(np.mean([f[1] + f[3] / 2 for f in faces]))
-
-            # We want faces centred at ~35% down from the crop top,
-            # but we must never clip above the topmost face.
-            # Minimum top: leave at least 8% of new_h as headroom above faces.
-            head_room   = int(new_h * 0.08)
+            head_room    = int(new_h * 0.08)
             top_centered = face_cy - int(new_h * 0.35)
-            top_headroom = face_top - head_room   # guarantees forehead is visible
-            # Use whichever starting point keeps faces higher in frame, clamped to image bounds
+            top_headroom = face_top - head_room
             top = max(0, min(min(top_centered, top_headroom), img_h - new_h))
         else:
-            # Portrait heuristic: keep upper portion (faces are almost always near top)
-            if img_h > img_w:
-                top = 0
-            else:
-                top = (img_h - new_h) // 2
+            top = 0 if img_h > img_w else (img_h - new_h) // 2
         left = 0
 
-    cropped = pil_img.crop((left, top, left + new_w, top + new_h))
-    return cropped.resize((target_w, target_h), Image.LANCZOS)
+    return pil_img.crop((left, top, left + new_w, top + new_h))
+
+
+# How much of a photo we are willing to cut away. Beyond this, the photo is
+# shown whole-ish on a blurred copy of itself instead of being cropped harder.
+MAX_SIDE_CROP = 0.08    # up to 8% of the width (sides cut people/hands, so keep tiny)
+MAX_VERT_CROP = 0.35    # up to 35% of the height (legs/ground, much less harmful)
+
+
+def plan_panel(img_ratio, w, h):
+    """
+    Decide how to place a photo of ratio img_ratio in a w x h panel.
+    Returns (region_ratio, width_kept, height_kept, coverage) where coverage is
+    the fraction of the panel filled by the sharp photo.
+    """
+    pr = w / h
+    if img_ratio > pr:                       # photo wider than panel
+        rr = max(pr, img_ratio * (1 - MAX_SIDE_CROP))
+        wk, hk = rr / img_ratio, 1.0
+    else:                                    # photo taller than panel
+        rr = min(pr, img_ratio / (1 - MAX_VERT_CROP))
+        wk, hk = 1.0, img_ratio / rr
+    coverage = min(pr / rr, rr / pr)
+    return rr, wk, hk, coverage
+
+
+def _blurred_backdrop(img, w, h):
+    """Fill a w x h area with a dimmed, blurred, cover-cropped copy of the photo."""
+    bg = crop_to_ratio(img, w / h).resize((w, h), Image.LANCZOS)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=max(w, h) / 40))
+    return ImageEnhance.Brightness(bg).enhance(0.55)
+
+
+def fit_photo_to_panel(img, w, h):
+    """
+    Return a w x h image: the photo, cropped only a little (faces kept), scaled
+    to fit, and centred on a blurred backdrop if it does not fill the panel.
+    """
+    rr, _, _, _ = plan_panel(img.width / img.height, w, h)
+    region = crop_to_ratio(img, rr)
+    scale = min(w / region.width, h / region.height)
+    sw, sh = max(1, round(region.width * scale)), max(1, round(region.height * scale))
+    sharp = region.resize((sw, sh), Image.LANCZOS)
+    if sw >= w - 1 and sh >= h - 1:
+        return sharp.resize((w, h), Image.LANCZOS)
+    panel = _blurred_backdrop(img, w, h)
+    panel.paste(sharp, ((w - sw) // 2, (h - sh) // 2))
+    return panel
 
 
 # ─── Drawing helpers ──────────────────────────────────────────────────────────
@@ -253,24 +290,18 @@ def _candidate_layouts(n, W, H):
     ]
 
 
-def _kept_fraction(img, w, h):
-    """Fraction of the photo that survives cropping to a w:h panel (1.0 = no crop)."""
-    img_ratio, panel_ratio = img.width / img.height, w / h
-    if img_ratio > panel_ratio:
-        # Panel is narrower than the photo: the sides get cut, which can slice
-        # through people. Penalise this heavily (cubed).
-        return (panel_ratio / img_ratio) ** 3
-    # Panel is wider than the photo: only top/bottom gets cut, which is far
-    # less harmful for standing subjects.
-    return img_ratio / panel_ratio
+def _panel_score(img, w, h):
+    """Higher is better: sharp coverage of the panel, penalising lost width/height."""
+    _, wk, hk, coverage = plan_panel(img.width / img.height, w, h)
+    return coverage * (wk ** 3) * hk
 
 
 def choose_layout(photos, W, H):
-    """Pick the layout and photo-to-panel assignment that crops the photos least."""
+    """Pick the layout and photo-to-panel assignment that shows the photos best."""
     best_score, best = -1.0, None
     for rects in _candidate_layouts(len(photos), W, H):
         for perm in itertools.permutations(range(len(photos))):
-            score = sum(_kept_fraction(photos[i], r[2], r[3])
+            score = sum(_panel_score(photos[i], r[2], r[3])
                         for i, r in zip(perm, rects))
             if score > best_score + 1e-9:      # strict: ties keep upload order
                 best_score, best = score, (rects, perm)
@@ -282,7 +313,7 @@ def build_layout(photos, photo_area_h):
     rects, perm = choose_layout(photos, CANVAS_SIZE, photo_area_h)
     canvas = Image.new("RGB", (CANVAS_SIZE, photo_area_h), BG_COLOR)
     for i, (x, y, w, h) in zip(perm, rects):
-        canvas.paste(smart_crop_to_ratio(photos[i], w, h), (x, y))
+        canvas.paste(fit_photo_to_panel(photos[i], w, h), (x, y))
     return canvas
 
 
