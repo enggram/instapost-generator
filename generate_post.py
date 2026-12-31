@@ -5,6 +5,7 @@ Generates a 1080x1080 Instagram-ready collage from 2 or 3 cricket match photos.
 """
 
 import argparse
+import itertools
 import sys
 import os
 import numpy as np
@@ -21,13 +22,6 @@ BG_COLOR      = (26, 26, 46)       # #1a1a2e  (R, G, B)
 HEADER_LEFT   = (26, 35, 126)      # #1a237e
 HEADER_RIGHT  = (13, 71, 161)      # #0d47a1
 LABEL_ALPHA   = 165                # ~0.65 × 255
-LABEL_H       = 36
-
-ROLE_LABELS = {
-    "batsman": "BATSMAN",
-    "bowler":  "BOWLER",
-    "mom":     "MAN OF THE MATCH",
-}
 
 # ─── Face-aware cropping ──────────────────────────────────────────────────────
 
@@ -231,109 +225,85 @@ def draw_header_footer(canvas, title_text, academy_text):
 
 # ─── Layout builders ──────────────────────────────────────────────────────────
 
-def build_3photo_layout(photos_roles, photo_area_h):
-    """
-    photos_roles: list of (pil_img, role_str) — must have exactly 3 items.
-    Returns a PIL Image of size CANVAS_SIZE × photo_area_h.
-    Layout:
-      Top row  : MOM photo — full width, top_h tall
-      Bottom   : BATSMAN left, BOWLER right — each half width, bot_h tall
-    """
-    cs = CANVAS_SIZE
-
-    # Sort: mom on top, batsman left, bowler right
-    slot_map = {r: img for img, r in photos_roles}
-    top_img  = slot_map.get("mom")
-    left_img = slot_map.get("batsman")
-    rght_img = slot_map.get("bowler")
-
-    # Fallback if roles not cleanly separated
-    ordered = [img for img, _ in photos_roles]
-    if top_img  is None: top_img  = ordered[0]
-    if left_img is None: left_img = ordered[1] if len(ordered) > 1 else ordered[0]
-    if rght_img is None: rght_img = ordered[2] if len(ordered) > 2 else ordered[0]
-
-    top_h = (photo_area_h - GAP) // 2
-    bot_h = photo_area_h - top_h - GAP
-    half  = (cs - GAP) // 2
-
-    top_panel  = smart_crop_to_ratio(top_img,  cs,   top_h)
-    left_panel = smart_crop_to_ratio(left_img, half, bot_h)
-    rght_panel = smart_crop_to_ratio(rght_img, half, bot_h)
-
-    canvas = Image.new("RGB", (cs, photo_area_h), BG_COLOR)
-    canvas.paste(top_panel,  (0, 0))
-    canvas.paste(left_panel, (0, top_h + GAP))
-    canvas.paste(rght_panel, (half + GAP, top_h + GAP))
-
-    # Labels
-    top_role  = next((r for _, r in photos_roles if _ is top_img),  "mom")
-    left_role = next((r for _, r in photos_roles if _ is left_img), "batsman")
-    rght_role = next((r for _, r in photos_roles if _ is rght_img), "bowler")
-
-    canvas = draw_label(canvas, ROLE_LABELS.get(top_role,  top_role.upper()),
-                        0, top_h - LABEL_H, cs, LABEL_H)
-    canvas = draw_label(canvas, ROLE_LABELS.get(left_role, left_role.upper()),
-                        0, photo_area_h - LABEL_H, half, LABEL_H)
-    canvas = draw_label(canvas, ROLE_LABELS.get(rght_role, rght_role.upper()),
-                        half + GAP, photo_area_h - LABEL_H, half, LABEL_H)
-    return canvas
+def _candidate_layouts(n, W, H):
+    """Return a list of layouts; each layout is a list of n (x, y, w, h) rects."""
+    g = GAP
+    hw, hh = (W - g) // 2, (H - g) // 2
+    rw, rh = W - hw - g, H - hh - g          # remainder after a half split
+    if n == 2:
+        return [
+            [(0, 0, hw, H), (hw + g, 0, rw, H)],          # side by side
+            [(0, 0, W, hh), (0, hh + g, W, rh)],          # stacked
+        ]
+    tw = (W - 2 * g) // 3
+    th = (H - 2 * g) // 3
+    return [
+        # one wide on top, two below
+        [(0, 0, W, hh), (0, hh + g, hw, rh), (hw + g, hh + g, rw, rh)],
+        # one wide on bottom, two above
+        [(0, hh + g, W, rh), (0, 0, hw, hh), (hw + g, 0, rw, hh)],
+        # one tall on left, two stacked on right
+        [(0, 0, hw, H), (hw + g, 0, rw, hh), (hw + g, hh + g, rw, rh)],
+        # one tall on right, two stacked on left
+        [(hw + g, 0, rw, H), (0, 0, hw, hh), (0, hh + g, hw, rh)],
+        # three columns
+        [(0, 0, tw, H), (tw + g, 0, tw, H), (2 * (tw + g), 0, W - 2 * (tw + g), H)],
+        # three rows
+        [(0, 0, W, th), (0, th + g, W, th), (0, 2 * (th + g), W, H - 2 * (th + g))],
+    ]
 
 
-def build_2photo_layout(photos_roles, photo_area_h):
-    """
-    photos_roles: list of (pil_img, role_str) — 2 items.
-    Layout: left panel | right panel, equal widths, full height.
-    """
-    cs   = CANVAS_SIZE
-    half = (cs - GAP) // 2
+def _kept_fraction(img, w, h):
+    """Fraction of the photo that survives cropping to a w:h panel (1.0 = no crop)."""
+    img_ratio, panel_ratio = img.width / img.height, w / h
+    if img_ratio > panel_ratio:
+        # Panel is narrower than the photo: the sides get cut, which can slice
+        # through people. Penalise this heavily (cubed).
+        return (panel_ratio / img_ratio) ** 3
+    # Panel is wider than the photo: only top/bottom gets cut, which is far
+    # less harmful for standing subjects.
+    return img_ratio / panel_ratio
 
-    left_img,  left_role  = photos_roles[0]
-    right_img, right_role = photos_roles[1]
 
-    left_panel  = smart_crop_to_ratio(left_img,  half, photo_area_h)
-    right_panel = smart_crop_to_ratio(right_img, half, photo_area_h)
+def choose_layout(photos, W, H):
+    """Pick the layout and photo-to-panel assignment that crops the photos least."""
+    best_score, best = -1.0, None
+    for rects in _candidate_layouts(len(photos), W, H):
+        for perm in itertools.permutations(range(len(photos))):
+            score = sum(_kept_fraction(photos[i], r[2], r[3])
+                        for i, r in zip(perm, rects))
+            if score > best_score + 1e-9:      # strict: ties keep upload order
+                best_score, best = score, (rects, perm)
+    return best
 
-    canvas = Image.new("RGB", (cs, photo_area_h), BG_COLOR)
-    canvas.paste(left_panel,  (0, 0))
-    canvas.paste(right_panel, (half + GAP, 0))
 
-    canvas = draw_label(canvas, ROLE_LABELS.get(left_role,  left_role.upper()),
-                        0, photo_area_h - LABEL_H, half, LABEL_H)
-    canvas = draw_label(canvas, ROLE_LABELS.get(right_role, right_role.upper()),
-                        half + GAP, photo_area_h - LABEL_H, half, LABEL_H)
+def build_layout(photos, photo_area_h):
+    """Arrange 2 or 3 photos on a CANVAS_SIZE x photo_area_h canvas based on their shapes."""
+    rects, perm = choose_layout(photos, CANVAS_SIZE, photo_area_h)
+    canvas = Image.new("RGB", (CANVAS_SIZE, photo_area_h), BG_COLOR)
+    for i, (x, y, w, h) in zip(perm, rects):
+        canvas.paste(smart_crop_to_ratio(photos[i], w, h), (x, y))
     return canvas
 
 
 # ─── Main generation function ─────────────────────────────────────────────────
 
-def generate_post(photo_paths, roles, output_path,
+def generate_post(photo_paths, output_path,
                   title="CRICKET MATCH HIGHLIGHTS",
                   academy="WHITE JERSEY CRICKET ACADEMY"):
     """
-    photo_paths : list of file paths (2 or 3)
-    roles       : list of role strings matching photo_paths ('batsman','bowler','mom')
+    photo_paths : list of file paths (2 or 3), laid out in the order given
     output_path : where to save the final JPEG
+    title       : text shown in the header bar (e.g. the tournament name)
     """
-    if len(photo_paths) != len(roles):
-        raise ValueError("Number of photos and roles must match.")
     if len(photo_paths) not in (2, 3):
         raise ValueError("Provide 2 or 3 photos.")
-    normalised_roles = [r.lower() for r in roles]
-    if len(set(normalised_roles)) != len(normalised_roles):
-        raise ValueError(f"Duplicate roles are not allowed: {normalised_roles}")
 
-    photos_roles = []
-    for path, role in zip(photo_paths, normalised_roles):
-        img = Image.open(path).convert("RGB")
-        photos_roles.append((img, role))
+    photos = [Image.open(path).convert("RGB") for path in photo_paths]
 
     photo_area_h = CANVAS_SIZE - HEADER_H - FOOTER_H
 
-    if len(photos_roles) == 3:
-        photo_canvas = build_3photo_layout(photos_roles, photo_area_h)
-    else:
-        photo_canvas = build_2photo_layout(photos_roles, photo_area_h)
+    photo_canvas = build_layout(photos, photo_area_h)
 
     # Assemble full 1080×1080 canvas
     final = Image.new("RGB", (CANVAS_SIZE, CANVAS_SIZE), BG_COLOR)
@@ -353,23 +323,18 @@ def main():
     )
     parser.add_argument("--photos",   nargs="+", required=True,
                         help="2 or 3 photo file paths")
-    parser.add_argument("--roles",    nargs="+", required=True,
-                        choices=["batsman", "bowler", "mom"],
-                        help="Role for each photo (batsman / bowler / mom)")
     parser.add_argument("--output",   default="instagram_post.jpg",
                         help="Output JPEG filename")
     parser.add_argument("--title",    default="CRICKET MATCH HIGHLIGHTS",
-                        help="Header text")
+                        help="Header text (e.g. tournament name)")
     parser.add_argument("--academy",  default="WHITE JERSEY CRICKET ACADEMY",
                         help="Footer academy name")
     args = parser.parse_args()
 
-    if len(args.photos) != len(args.roles):
-        parser.error("--photos and --roles must have the same number of items.")
     if len(args.photos) not in (2, 3):
         parser.error("Provide exactly 2 or 3 photos.")
 
-    generate_post(args.photos, args.roles, args.output, args.title, args.academy)
+    generate_post(args.photos, args.output, args.title, args.academy)
 
 
 if __name__ == "__main__":

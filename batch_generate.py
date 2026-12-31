@@ -54,20 +54,13 @@ def main():
         ordered_slots = sorted(slots.keys())[:3]
         photos = [slots[s] for s in ordered_slots]
 
-        if len(photos) == 2:
-            # 2-photo set: Batsman + MOM (same person), Bowler
-            roles = ["batsman", "mom"]
-        else:
-            # 3-photo set: Batsman, Bowler, MOM
-            roles = ["batsman", "bowler", "mom"]
-
         output = os.path.join(directory, f"output_set{set_num}.jpg")
         print(f"\nSet {set_num}: {len(photos)} photos → {output}")
-        for p, r in zip(photos, roles):
-            print(f"  [{r:8s}] {p}")
+        for p in photos:
+            print(f"  {p}")
 
         try:
-            generate_post(photos, roles, output)
+            generate_post(photos, output)
         except Exception as e:
             print(f"  ERROR generating set {set_num}: {e}")
 

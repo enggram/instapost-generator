@@ -94,6 +94,8 @@
     }
     .role-select:focus { outline: none; border-color: #f4a800; }
 
+    .tournament-field { margin-bottom: 20px; }
+
     /* Match details */
     details {
       margin-bottom: 20px;
@@ -248,56 +250,33 @@
     <div class="photo-row" id="row1">
       <div class="file-zone" id="zone1">
         <input type="file" id="file1" accept="image/*" />
-        <span class="file-zone-label">Photo 1 — Batsman</span>
+        <span class="file-zone-label">Photo 1</span>
         <img class="thumbnail" id="thumb1" alt="preview" />
       </div>
-      <select class="role-select" id="role1">
-        <option value="batsman" selected>Batsman</option>
-        <option value="bowler">Bowler</option>
-        <option value="mom">Man of the Match</option>
-      </select>
     </div>
 
     <div class="photo-row" id="row2">
       <div class="file-zone" id="zone2">
         <input type="file" id="file2" accept="image/*" />
-        <span class="file-zone-label">Photo 2 — Bowler</span>
+        <span class="file-zone-label">Photo 2</span>
         <img class="thumbnail" id="thumb2" alt="preview" />
       </div>
-      <select class="role-select" id="role2">
-        <option value="batsman">Batsman</option>
-        <option value="bowler" selected>Bowler</option>
-        <option value="mom">Man of the Match</option>
-      </select>
     </div>
 
     <div class="photo-row" id="row3">
       <div class="file-zone" id="zone3">
         <input type="file" id="file3" accept="image/*" />
-        <span class="file-zone-label">Photo 3 — Man of the Match (optional)</span>
+        <span class="file-zone-label">Photo 3 (optional)</span>
         <img class="thumbnail" id="thumb3" alt="preview" />
       </div>
-      <select class="role-select" id="role3">
-        <option value="batsman">Batsman</option>
-        <option value="bowler">Bowler</option>
-        <option value="mom" selected>Man of the Match</option>
-      </select>
     </div>
 
-    <!-- Match details collapsible -->
-    <details>
-      <summary>⚙ Match Details (optional)</summary>
-      <div class="details-body">
-        <div>
-          <label class="field-label" for="title">Match Title</label>
-          <input class="text-input" type="text" id="title" value="CRICKET MATCH HIGHLIGHTS" />
-        </div>
-        <div>
-          <label class="field-label" for="academy">Academy Name</label>
-          <input class="text-input" type="text" id="academy" value="WHITE JERSEY CRICKET ACADEMY" />
-        </div>
-      </div>
-    </details>
+    <!-- Tournament name -->
+    <div class="tournament-field">
+      <label class="field-label" for="title">Tournament Name</label>
+      <input class="text-input" type="text" id="title" maxlength="60"
+             placeholder="e.g. WHITE JERSEY PREMIER LEAGUE 2026" />
+    </div>
 
     <!-- Generate -->
     <button class="btn-generate" id="generate-btn" onclick="generate()">🏏 Generate Instagram Post</button>
@@ -357,38 +336,25 @@
     async function generate() {
       hideError();
 
-      // Collect selected files and roles
+      // Collect selected files
       var selected = [];
       for (var i = 1; i <= 3; i++) {
         var fileInput = document.getElementById('file' + i);
-        var roleInput = document.getElementById('role' + i);
         if (fileInput.files && fileInput.files[0]) {
-          selected.push({ idx: i, file: fileInput.files[0], role: roleInput.value });
+          selected.push({ idx: i, file: fileInput.files[0] });
         }
       }
 
-      // Validate count
       if (selected.length < 2) {
         showError('Please upload at least 2 photos.');
         return;
       }
 
-      // Validate no duplicate roles
-      var roles = selected.map(function(s) { return s.role; });
-      var uniqueRoles = new Set(roles);
-      if (uniqueRoles.size !== roles.length) {
-        showError('Duplicate roles are not allowed. Each uploaded photo must have a unique role.');
-        return;
-      }
-
-      // Build FormData
       var fd = new FormData();
       selected.forEach(function(s) {
         fd.append('photo' + s.idx, s.file);
-        fd.append('role' + s.idx, s.role);
       });
       fd.append('title', document.getElementById('title').value);
-      fd.append('academy', document.getElementById('academy').value);
 
       // Show loading
       document.getElementById('loading-overlay').classList.add('active');

@@ -54,12 +54,9 @@ def generate():
     temp_input_paths = []
     output_path = None
     try:
-        pairs = []
+        photo_paths = []
         for i in (1, 2, 3):
-            file_key = f"photo{i}"
-            role_key = f"role{i}"
-            f = request.files.get(file_key)
-            role = request.form.get(role_key, "").strip()
+            f = request.files.get(f"photo{i}")
             if f and f.filename:
                 # Save to a unique temp file
                 suffix = pathlib.Path(secure_filename(f.filename)).suffix or ".jpg"
@@ -67,29 +64,19 @@ def generate():
                 tmp.close()
                 f.save(tmp.name)
                 temp_input_paths.append(tmp.name)
-                pairs.append((tmp.name, role))
+                photo_paths.append(tmp.name)
 
-        # Validate count
-        if len(pairs) < 2:
+        if len(photo_paths) < 2:
             return jsonify({"error": "Please upload at least 2 photos."}), 400
-        if len(pairs) > 3:
-            return jsonify({"error": "Please upload at most 3 photos."}), 400
 
-        # Validate no duplicate roles
-        roles = [r for _, r in pairs]
-        if len(set(roles)) != len(roles):
-            return jsonify({"error": f"Duplicate roles are not allowed: {roles}. Each photo must have a unique role."}), 400
-
-        photo_paths = [p for p, _ in pairs]
-
-        title = request.form.get("title", "CRICKET MATCH HIGHLIGHTS").strip() or "CRICKET MATCH HIGHLIGHTS"
-        academy = request.form.get("academy", "WHITE JERSEY CRICKET ACADEMY").strip() or "WHITE JERSEY CRICKET ACADEMY"
+        title = request.form.get("title", "").strip() or "CRICKET MATCH HIGHLIGHTS"
+        academy = request.form.get("academy", "").strip() or "WHITE JERSEY CRICKET ACADEMY"
 
         # Unique output file
         filename = f"{uuid.uuid4().hex}.jpg"
         output_path = str(PREVIEWS_DIR / filename)
 
-        generate_post(photo_paths, roles, output_path, title=title, academy=academy)
+        generate_post(photo_paths, output_path, title=title, academy=academy)
 
         # Schedule preview deletion after 120 seconds
         delayed_delete(output_path, delay=120)
