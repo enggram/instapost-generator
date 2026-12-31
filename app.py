@@ -84,7 +84,7 @@ def generate():
             return jsonify({"error": "Please upload at least 2 photos."}), 400
 
         title = request.form.get("title", "").strip() or "CRICKET MATCH HIGHLIGHTS"
-        academy = request.form.get("academy", "").strip() or "WHITE JERSEY CRICKET ACADEMY"
+        academy = request.form.get("academy", "").strip()
 
         # Unique output file
         filename = f"{uuid.uuid4().hex}.jpg"

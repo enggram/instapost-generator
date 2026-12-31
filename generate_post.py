@@ -247,17 +247,18 @@ def draw_header_footer(canvas, title_text, academy_text):
     draw.text(((cw - tw) // 2, (HEADER_H - th) // 2),
               title_text, fill=(255, 255, 255), font=font)
 
-    # Footer
+    # Footer (bar only; text is optional)
     fy = canvas.height - FOOTER_H
     draw_gradient_bar(draw, 0, fy, cw, canvas.height, HEADER_LEFT, HEADER_RIGHT)
-    try:
-        bbox = draw.textbbox((0, 0), academy_text, font=font)
-        tw   = bbox[2] - bbox[0]
-        th   = bbox[3] - bbox[1]
-    except AttributeError:
-        tw, th = draw.textsize(academy_text, font=font)
-    draw.text(((cw - tw) // 2, fy + (FOOTER_H - th) // 2),
-              academy_text, fill=(255, 255, 255), font=font)
+    if academy_text:
+        try:
+            bbox = draw.textbbox((0, 0), academy_text, font=font)
+            tw   = bbox[2] - bbox[0]
+            th   = bbox[3] - bbox[1]
+        except AttributeError:
+            tw, th = draw.textsize(academy_text, font=font)
+        draw.text(((cw - tw) // 2, fy + (FOOTER_H - th) // 2),
+                  academy_text, fill=(255, 255, 255), font=font)
 
     return canvas
 
@@ -480,7 +481,7 @@ def load_photo(path, max_side=MAX_SIDE, enhance=True):
 
 def generate_post(photo_paths, output_path,
                   title="CRICKET MATCH HIGHLIGHTS",
-                  academy="WHITE JERSEY CRICKET ACADEMY",
+                  academy="",
                   logo_path=LOGO_PATH, enhance=True):
     """
     photo_paths : list of file paths (2 or 3), laid out in the order given
@@ -527,8 +528,8 @@ def main():
                         help="Output JPEG filename")
     parser.add_argument("--title",    default="CRICKET MATCH HIGHLIGHTS",
                         help="Header text (e.g. tournament name)")
-    parser.add_argument("--academy",  default="WHITE JERSEY CRICKET ACADEMY",
-                        help="Footer academy name")
+    parser.add_argument("--academy",  default="",
+                        help="Optional footer text (empty by default)")
     parser.add_argument("--logo",     default=LOGO_PATH,
                         help="Logo image to place in a free corner")
     parser.add_argument("--no-enhance", action="store_true",
