@@ -84,13 +84,12 @@ def generate():
             return jsonify({"error": "Please upload at least 2 photos."}), 400
 
         title = request.form.get("title", "").strip() or "CRICKET MATCH HIGHLIGHTS"
-        academy = request.form.get("academy", "").strip()
 
         # Unique output file
         filename = f"{uuid.uuid4().hex}.jpg"
         output_path = str(PREVIEWS_DIR / filename)
 
-        generate_post(photo_paths, output_path, title=title, academy=academy)
+        generate_post(photo_paths, output_path, title=title)
 
         # Schedule preview deletion after 120 seconds
         delayed_delete(output_path, delay=120)

@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter, ImageEnhance
 
 CANVAS_SIZE   = 1080
 HEADER_H      = 40
-FOOTER_H      = 40
+FOOTER_H      = 0                  # no footer bar; photos run to the bottom edge
 GAP           = 4
 BG_COLOR      = (26, 26, 46)       # #1a1a2e  (R, G, B)
 HEADER_LEFT   = (26, 35, 126)      # #1a237e
@@ -230,13 +230,12 @@ def draw_label(canvas, text, x, y, w, h):
     return canvas
 
 
-def draw_header_footer(canvas, title_text, academy_text):
-    """Add header and footer gradient bars with centred white text."""
-    draw  = ImageDraw.Draw(canvas)
-    font  = _load_font(16)
-    cw    = canvas.width
+def draw_header(canvas, title_text):
+    """Add the header gradient bar with centred white text."""
+    draw = ImageDraw.Draw(canvas)
+    font = _load_font(16)
+    cw   = canvas.width
 
-    # Header
     draw_gradient_bar(draw, 0, 0, cw, HEADER_H, HEADER_LEFT, HEADER_RIGHT)
     try:
         bbox = draw.textbbox((0, 0), title_text, font=font)
@@ -246,20 +245,6 @@ def draw_header_footer(canvas, title_text, academy_text):
         tw, th = draw.textsize(title_text, font=font)
     draw.text(((cw - tw) // 2, (HEADER_H - th) // 2),
               title_text, fill=(255, 255, 255), font=font)
-
-    # Footer (bar only; text is optional)
-    fy = canvas.height - FOOTER_H
-    draw_gradient_bar(draw, 0, fy, cw, canvas.height, HEADER_LEFT, HEADER_RIGHT)
-    if academy_text:
-        try:
-            bbox = draw.textbbox((0, 0), academy_text, font=font)
-            tw   = bbox[2] - bbox[0]
-            th   = bbox[3] - bbox[1]
-        except AttributeError:
-            tw, th = draw.textsize(academy_text, font=font)
-        draw.text(((cw - tw) // 2, fy + (FOOTER_H - th) // 2),
-                  academy_text, fill=(255, 255, 255), font=font)
-
     return canvas
 
 
@@ -481,7 +466,6 @@ def load_photo(path, max_side=MAX_SIDE, enhance=True):
 
 def generate_post(photo_paths, output_path,
                   title="CRICKET MATCH HIGHLIGHTS",
-                  academy="",
                   logo_path=LOGO_PATH, enhance=True):
     """
     photo_paths : list of file paths (2 or 3), laid out in the order given
@@ -503,7 +487,7 @@ def generate_post(photo_paths, output_path,
     final = Image.new("RGB", (CANVAS_SIZE, CANVAS_SIZE), BG_COLOR)
     final.paste(photo_canvas, (0, HEADER_H))
 
-    final = draw_header_footer(final, title, academy)
+    final = draw_header(final, title)
 
     if logo_path and os.path.exists(logo_path):
         logo = Image.open(logo_path)
@@ -528,8 +512,6 @@ def main():
                         help="Output JPEG filename")
     parser.add_argument("--title",    default="CRICKET MATCH HIGHLIGHTS",
                         help="Header text (e.g. tournament name)")
-    parser.add_argument("--academy",  default="",
-                        help="Optional footer text (empty by default)")
     parser.add_argument("--logo",     default=LOGO_PATH,
                         help="Logo image to place in a free corner")
     parser.add_argument("--no-enhance", action="store_true",
@@ -539,7 +521,7 @@ def main():
     if len(args.photos) not in (2, 3):
         parser.error("Provide exactly 2 or 3 photos.")
 
-    generate_post(args.photos, args.output, args.title, args.academy,
+    generate_post(args.photos, args.output, args.title,
                   logo_path=args.logo, enhance=not args.no_enhance)
 
 
