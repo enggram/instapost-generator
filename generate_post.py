@@ -10,7 +10,7 @@ import sys
 import os
 import numpy as np
 import cv2
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 # ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -288,6 +288,18 @@ def build_layout(photos, photo_area_h):
 
 # ─── Main generation function ─────────────────────────────────────────────────
 
+MAX_SIDE = 1600   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
+
+
+def load_photo(path, max_side=MAX_SIDE):
+    """Open a photo memory-safely: fast JPEG downscale, honour phone rotation, cap size."""
+    img = Image.open(path)
+    img.draft("RGB", (max_side, max_side))        # JPEG decodes at reduced size
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((max_side, max_side), Image.LANCZOS)
+    return img
+
+
 def generate_post(photo_paths, output_path,
                   title="CRICKET MATCH HIGHLIGHTS",
                   academy="WHITE JERSEY CRICKET ACADEMY"):
@@ -299,7 +311,7 @@ def generate_post(photo_paths, output_path,
     if len(photo_paths) not in (2, 3):
         raise ValueError("Provide 2 or 3 photos.")
 
-    photos = [Image.open(path).convert("RGB") for path in photo_paths]
+    photos = [load_photo(path) for path in photo_paths]
 
     photo_area_h = CANVAS_SIZE - HEADER_H - FOOTER_H
 

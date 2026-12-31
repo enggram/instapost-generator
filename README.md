@@ -20,7 +20,7 @@ Generate a 1080×1080 Instagram-ready collage from 2–3 cricket match photos (B
 3. Connect your GitHub repo
 4. Settings auto-detected from render.yaml:
    - Build: `pip install -r requirements.txt`
-   - Start: `gunicorn app:app --workers 2 --timeout 120`
+   - Start: `gunicorn app:app --workers 1 --threads 2 --timeout 120`
 5. Click Deploy — live in ~3 minutes at https://cricket-post-generator.onrender.com
 
 Note: Free tier sleeps after 15min inactivity. First visit after sleep takes ~30 seconds to wake up.

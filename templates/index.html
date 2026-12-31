@@ -363,8 +363,15 @@
 
       try {
         var resp = await fetch('/generate', { method: 'POST', body: fd });
-        var data = await resp.json();
+        var raw = await resp.text();
+        var data = null;
+        try { data = JSON.parse(raw); } catch (e) {}
 
+        if (!data) {
+          showError('The server did not respond properly (status ' + resp.status + '). ' +
+                    'It may be waking up or the photos are too large. Please wait a moment and try again.');
+          return;
+        }
         if (!resp.ok || data.error) {
           showError(data.error || 'Generation failed. Please try again.');
           return;

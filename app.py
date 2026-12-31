@@ -21,6 +21,20 @@ from generate_post import generate_post
 # ---------------------------------------------------------------------------
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024   # 40 MB total upload
+
+
+@app.errorhandler(413)
+def too_large(_):
+    return jsonify({"error": "Photos are too large. Please upload smaller photos (under 40 MB total)."}), 413
+
+
+@app.errorhandler(Exception)
+def unexpected(exc):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(exc, HTTPException):
+        return jsonify({"error": exc.description}), exc.code
+    return jsonify({"error": f"Server error: {exc}"}), 500
 
 PREVIEWS_DIR = pathlib.Path("/tmp/previews")
 PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
