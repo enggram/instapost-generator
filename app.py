@@ -58,6 +58,13 @@ def delayed_delete(*paths, delay=5):
 # Routes
 # ---------------------------------------------------------------------------
 
+@app.route("/health", methods=["GET"])
+def health():
+    # Called by the page on load so a sleeping free-tier server wakes up
+    # while the user is still choosing photos.
+    return jsonify({"ok": True})
+
+
 @app.route("/", methods=["GET"])
 def index():
     return render_template("index.html")
@@ -68,20 +75,20 @@ def generate():
     temp_input_paths = []
     output_path = None
     try:
-        photo_paths = []
-        for i in (1, 2, 3):
-            f = request.files.get(f"photo{i}")
-            if f and f.filename:
-                # Save to a unique temp file
-                suffix = pathlib.Path(secure_filename(f.filename)).suffix or ".jpg"
-                tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
-                tmp.close()
-                f.save(tmp.name)
-                temp_input_paths.append(tmp.name)
-                photo_paths.append(tmp.name)
+        uploads = [f for f in request.files.getlist("photos") if f and f.filename]
+        if len(uploads) < 2:
+            return jsonify({"error": "Please choose at least 2 photos."}), 400
+        if len(uploads) > 3:
+            return jsonify({"error": "Please choose at most 3 photos."}), 400
 
-        if len(photo_paths) < 2:
-            return jsonify({"error": "Please upload at least 2 photos."}), 400
+        photo_paths = []
+        for f in uploads:
+            suffix = pathlib.Path(secure_filename(f.filename)).suffix or ".jpg"
+            tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+            tmp.close()
+            f.save(tmp.name)
+            temp_input_paths.append(tmp.name)
+            photo_paths.append(tmp.name)
 
         title = request.form.get("title", "").strip() or "CRICKET MATCH HIGHLIGHTS"
 

@@ -80,21 +80,14 @@
       margin: 0 auto;
     }
 
-    .role-select {
-      width: 130px;
-      flex-shrink: 0;
-      background: #0d1b2a;
-      color: #e0e6ed;
-      border: 1px solid #2e4a62;
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 0.88rem;
-      cursor: pointer;
-      margin-top: 4px;
-    }
-    .role-select:focus { outline: none; border-color: #f4a800; }
 
     .tournament-field { margin-bottom: 20px; }
+
+    #drop-zone { margin-bottom: 8px; min-height: 120px; padding: 22px 12px 14px; }
+    #zone-label { font-size: 1rem; color: #f4a800; margin-bottom: 10px; }
+    .thumbs { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+    .thumbs img { height: 90px; max-width: 30%; object-fit: cover; border-radius: 6px; }
+    .hint { font-size: 0.8rem; color: #8da0b3; margin-bottom: 20px; text-align: center; }
 
     /* Match details */
     details {
@@ -246,30 +239,13 @@
       <p>Generate Instagram-ready match highlights</p>
     </div>
 
-    <!-- Photo rows -->
-    <div class="photo-row" id="row1">
-      <div class="file-zone" id="zone1">
-        <input type="file" id="file1" accept="image/*" />
-        <span class="file-zone-label">Photo 1</span>
-        <img class="thumbnail" id="thumb1" alt="preview" />
-      </div>
+    <!-- Single upload: choose 2 or 3 photos at once -->
+    <div class="file-zone" id="drop-zone">
+      <input type="file" id="files" accept="image/*" multiple />
+      <span class="file-zone-label" id="zone-label">📷 Tap to choose 2 or 3 photos</span>
+      <div class="thumbs" id="thumbs"></div>
     </div>
-
-    <div class="photo-row" id="row2">
-      <div class="file-zone" id="zone2">
-        <input type="file" id="file2" accept="image/*" />
-        <span class="file-zone-label">Photo 2</span>
-        <img class="thumbnail" id="thumb2" alt="preview" />
-      </div>
-    </div>
-
-    <div class="photo-row" id="row3">
-      <div class="file-zone" id="zone3">
-        <input type="file" id="file3" accept="image/*" />
-        <span class="file-zone-label">Photo 3 (optional)</span>
-        <img class="thumbnail" id="thumb3" alt="preview" />
-      </div>
-    </div>
+    <div class="hint" id="file-count">Select all photos together in one go.</div>
 
     <!-- Tournament name -->
     <div class="tournament-field">
@@ -297,29 +273,46 @@
   <!-- Loading overlay -->
   <div id="loading-overlay">
     <div class="spinner"></div>
-    <div class="loading-text">Generating your post...</div>
+    <div class="loading-text" id="loading-text">Generating your post...</div>
   </div>
 
   <script>
-    let previewFilename = null;
+    var MAX_PHOTOS = 3, MIN_PHOTOS = 2, MAX_SIDE = 1600;
+    var previewFilename = null;
+    var chosenFiles = [];
 
-    // Thumbnail preview on file select
-    [1, 2, 3].forEach(function(i) {
-      document.getElementById('file' + i).addEventListener('change', function() {
-        var thumb = document.getElementById('thumb' + i);
-        if (this.files && this.files[0]) {
-          var reader = new FileReader();
-          reader.onload = function(e) {
-            thumb.src = e.target.result;
-            thumb.style.display = 'block';
-          };
-          reader.readAsDataURL(this.files[0]);
-        } else {
-          thumb.src = '';
-          thumb.style.display = 'none';
-        }
-      });
+    // Wake the (free-tier) server while the user is still choosing photos.
+    fetch('/health').catch(function() {});
+
+    var fileInput = document.getElementById('files');
+    fileInput.addEventListener('change', function() {
+      chosenFiles = Array.from(this.files || []);
+      hideError();
+      if (chosenFiles.length > MAX_PHOTOS) {
+        showError('Please choose at most ' + MAX_PHOTOS + ' photos. Using the first ' + MAX_PHOTOS + '.');
+        chosenFiles = chosenFiles.slice(0, MAX_PHOTOS);
+      }
+      renderThumbs();
     });
+
+    function renderThumbs() {
+      var box = document.getElementById('thumbs');
+      box.innerHTML = '';
+      chosenFiles.forEach(function(f) {
+        var img = document.createElement('img');
+        img.alt = 'preview';
+        img.src = URL.createObjectURL(f);
+        img.onload = function() { URL.revokeObjectURL(img.src); };
+        box.appendChild(img);
+      });
+      var n = chosenFiles.length;
+      document.getElementById('zone-label').textContent =
+        n ? ('✅ ' + n + ' photo' + (n > 1 ? 's' : '') + ' selected - tap to change')
+          : '📷 Tap to choose 2 or 3 photos';
+      document.getElementById('file-count').textContent =
+        n === 1 ? 'Add at least one more photo.' :
+        n >= MIN_PHOTOS ? 'Ready to generate.' : 'Select all photos together in one go.';
+    }
 
     function showError(msg) {
       var el = document.getElementById('error-area');
@@ -333,35 +326,49 @@
       el.textContent = '';
     }
 
+    // Shrink big phone photos in the browser: uploads 10-20x faster, server has less to do.
+    async function shrink(file) {
+      if (file.size < 500 * 1024) return file;
+      try {
+        var bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        var scale = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+        var w = Math.max(1, Math.round(bmp.width * scale));
+        var h = Math.max(1, Math.round(bmp.height * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
+        if (bmp.close) bmp.close();
+        var blob = await new Promise(function(res) { canvas.toBlob(res, 'image/jpeg', 0.9); });
+        return (blob && blob.size < file.size) ? blob : file;
+      } catch (e) {
+        return file;                       // unsupported format etc.: send the original
+      }
+    }
+
+    function setLoading(on, text) {
+      document.getElementById('loading-overlay').classList.toggle('active', on);
+      if (text) document.getElementById('loading-text').textContent = text;
+      document.getElementById('generate-btn').disabled = on;
+    }
+
     async function generate() {
       hideError();
 
-      // Collect selected files
-      var selected = [];
-      for (var i = 1; i <= 3; i++) {
-        var fileInput = document.getElementById('file' + i);
-        if (fileInput.files && fileInput.files[0]) {
-          selected.push({ idx: i, file: fileInput.files[0] });
-        }
-      }
-
-      if (selected.length < 2) {
-        showError('Please upload at least 2 photos.');
+      if (chosenFiles.length < MIN_PHOTOS) {
+        showError('Please choose at least ' + MIN_PHOTOS + ' photos.');
         return;
       }
 
-      var fd = new FormData();
-      selected.forEach(function(s) {
-        fd.append('photo' + s.idx, s.file);
-      });
-      fd.append('title', document.getElementById('title').value);
-
-      // Show loading
-      document.getElementById('loading-overlay').classList.add('active');
-      var btn = document.getElementById('generate-btn');
-      btn.disabled = true;
-
+      setLoading(true, 'Preparing photos...');
       try {
+        var fd = new FormData();
+        for (var i = 0; i < chosenFiles.length; i++) {
+          var f = await shrink(chosenFiles[i]);
+          fd.append('photos', f, 'photo' + (i + 1) + '.jpg');
+        }
+        fd.append('title', document.getElementById('title').value);
+
+        setLoading(true, 'Generating your post...');
         var resp = await fetch('/generate', { method: 'POST', body: fd });
         var raw = await resp.text();
         var data = null;
@@ -378,18 +385,14 @@
         }
 
         previewFilename = data.filename;
-        var img = document.getElementById('preview-img');
-        img.src = data.preview_url + '?t=' + Date.now();
-
+        document.getElementById('preview-img').src = data.preview_url + '?t=' + Date.now();
         var resultSection = document.getElementById('result-section');
         resultSection.style.display = 'block';
         resultSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
       } catch (err) {
         showError('Network error: ' + err.message);
       } finally {
-        document.getElementById('loading-overlay').classList.remove('active');
-        btn.disabled = false;
+        setLoading(false);
       }
     }
 
@@ -410,20 +413,12 @@
     }
 
     function generateAnother() {
-      // Hide result section
       document.getElementById('result-section').style.display = 'none';
-      // Reset file inputs and thumbnails
-      [1, 2, 3].forEach(function(i) {
-        var fileInput = document.getElementById('file' + i);
-        fileInput.value = '';
-        var thumb = document.getElementById('thumb' + i);
-        thumb.src = '';
-        thumb.style.display = 'none';
-      });
-      // Clear error
+      fileInput.value = '';
+      chosenFiles = [];
+      renderThumbs();
       hideError();
       previewFilename = null;
-      // Scroll to top
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   </script>

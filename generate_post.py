@@ -38,54 +38,71 @@ def _get_cascade():
     return _cascade
 
 
+DETECT_SIDE = 640   # faces are searched on a copy this big (long side): ~6x faster than full size
+
+
+def _detect_raw(cv_img, min_size, neighbors):
+    """Run the face detector on a small copy; return (x, y, w, h) boxes in the ORIGINAL size."""
+    h, w = cv_img.shape[:2]
+    scale = min(1.0, DETECT_SIDE / max(h, w))
+    small = cv_img if scale == 1.0 else cv2.resize(
+        cv_img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    ms = max(20, int(round(min_size * scale)))
+    found = _get_cascade().detectMultiScale(gray, scaleFactor=1.1,
+                                            minNeighbors=neighbors, minSize=(ms, ms))
+    return [[int(round(v / scale)) for v in f] for f in found.tolist()] if len(found) else []
+
+
 def detect_faces(cv_img):
     """Return list of (x, y, w, h) face rectangles, largest first.
 
     Filtering strategy (all three must pass):
-      1. Face centre must be between 15% and 72% from the top — eliminates
+      1. Face centre must be between 10% and 65% from the top - eliminates
          sky/banner false-positives near the very top and ground/logo hits
          near the bottom.
-      2. Face must be at least 7% of the image height in size — eliminates
+      2. Face must be at least 7% of the image height in size - eliminates
          tiny false-positives from text logos and crowd.
-      3. Face must be at least 40% the size of the largest detected face —
+      3. Face must be at least 40% the size of the largest detected face -
          eliminates small outliers when two clear large faces are present.
 
     If the strict filter leaves nothing, fall back to the looser top-55% rule,
     and if that also leaves nothing, return all faces unfiltered.
     """
-    gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
-    cascade = _get_cascade()
-    faces = cascade.detectMultiScale(
-        gray,
-        scaleFactor=1.1,
-        minNeighbors=5,   # slightly stricter than before
-        minSize=(40, 40),
-    )
-    if len(faces) == 0:
+    faces = _detect_raw(cv_img, min_size=40, neighbors=5)
+    if not faces:
         return []
 
-    faces = sorted(faces.tolist(), key=lambda f: f[2] * f[3], reverse=True)
+    faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
     img_h = cv_img.shape[0]
     largest_area = faces[0][2] * faces[0][3]
-    min_face_px  = img_h * 0.07          # 7% of image height
+    min_face_px  = img_h * 0.07
 
     def strict_ok(f):
         cx = f[1] + f[3] / 2
-        return (img_h * 0.10 <= cx <= img_h * 0.65          # centre in middle band
-                and f[3] >= min_face_px                       # large enough
-                and f[2] * f[3] >= largest_area * 0.40)       # not tiny outlier
+        return (img_h * 0.10 <= cx <= img_h * 0.65
+                and f[3] >= min_face_px
+                and f[2] * f[3] >= largest_area * 0.40)
 
     strict = [f for f in faces if strict_ok(f)]
     if strict:
         return strict
 
-    # Fallback 1 — just top-55% centre filter
     upper = [f for f in faces if (f[1] + f[3] / 2) < img_h * 0.55]
     if upper:
         return upper
 
-    # Fallback 2 — return everything
     return faces
+
+
+def faces_of(pil_img):
+    """Detected faces for a photo, computed once and remembered on the image."""
+    cached = pil_img.info.get("_faces")
+    if cached is None:
+        cv_img = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
+        cached = detect_faces(cv_img)
+        pil_img.info["_faces"] = cached
+    return cached
 
 
 def crop_to_ratio(pil_img, target_ratio):
@@ -96,11 +113,9 @@ def crop_to_ratio(pil_img, target_ratio):
     img_w, img_h = pil_img.size
     src_ratio    = img_w / img_h
 
-    cv_img = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
-    faces  = detect_faces(cv_img)
-
     if abs(src_ratio - target_ratio) < 1e-6:
         return pil_img
+    faces = faces_of(pil_img)
 
     if src_ratio > target_ratio:
         # Photo is wider than needed -> crop sides, centred on the faces
@@ -157,9 +172,11 @@ def plan_panel(img_ratio, w, h):
 
 def _blurred_backdrop(img, w, h):
     """Fill a w x h area with a dimmed, blurred, cover-cropped copy of the photo."""
-    bg = crop_to_ratio(img, w / h).resize((w, h), Image.LANCZOS)
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=max(w, h) / 40))
-    return ImageEnhance.Brightness(bg).enhance(0.55)
+    sw, sh = max(8, w // 4), max(8, h // 4)            # blur a small copy: cheaper, same look
+    bg = crop_to_ratio(img, w / h).resize((sw, sh), Image.BILINEAR)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=max(sw, sh) / 40))
+    bg = ImageEnhance.Brightness(bg).enhance(0.55)
+    return bg.resize((w, h), Image.BILINEAR)
 
 
 def fit_photo_to_panel(img, w, h):
@@ -379,12 +396,9 @@ def auto_enhance(img):
 def _find_people_boxes(canvas):
     """Rough 'person' boxes (face + body + reach of arms) in canvas coordinates."""
     cv_img = cv2.cvtColor(np.array(canvas.convert("RGB")), cv2.COLOR_RGB2BGR)
-    gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
-    faces = _get_cascade().detectMultiScale(gray, scaleFactor=1.1,
-                                            minNeighbors=4, minSize=(36, 36))
-    if len(faces) == 0:
+    faces = _detect_raw(cv_img, min_size=36, neighbors=4)
+    if not faces:
         return []
-    faces = faces.tolist()
     biggest = max(f[2] * f[3] for f in faces)
     boxes = []
     for x, y, w, h in faces:
@@ -452,7 +466,7 @@ def place_logo(canvas, logo, header_h=HEADER_H):
     return badge, 8 - pad, 4 - pad, True
 
 
-MAX_SIDE = 1600   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
+MAX_SIDE = 1400   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
 
 
 def load_photo(path, max_side=MAX_SIDE, enhance=True):
