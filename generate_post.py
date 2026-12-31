@@ -6,6 +6,7 @@ Generates a 1080x1080 Instagram-ready collage from 2 or 3 cricket match photos.
 
 import argparse
 import itertools
+import math
 import sys
 import os
 import numpy as np
@@ -22,6 +23,7 @@ BG_COLOR      = (26, 26, 46)       # #1a1a2e  (R, G, B)
 HEADER_LEFT   = (26, 35, 126)      # #1a237e
 HEADER_RIGHT  = (13, 71, 161)      # #0d47a1
 LABEL_ALPHA   = 165                # ~0.65 × 255
+LOGO_PATH     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
 
 # ─── Face-aware cropping ──────────────────────────────────────────────────────
 
@@ -319,30 +321,178 @@ def build_layout(photos, photo_area_h):
 
 # ─── Main generation function ─────────────────────────────────────────────────
 
+# ─── Auto brightness / contrast ───────────────────────────────────────────────
+
+def auto_enhance(img):
+    """
+    Fix dull photos without touching good ones.
+      * Contrast: stretch the tonal range if the photo does not use it fully
+        (ignores the darkest/brightest 1% so specks do not block the stretch).
+      * Brightness: lift dark photos, tame very bright ones. Photos with a normal
+        average brightness are left alone.
+    Uses one lookup table for all channels, so colours do not shift.
+    """
+    hist  = img.convert("L").histogram()
+    total = sum(hist)
+
+    lo, hi, cum = 0, 255, 0
+    found_lo = False
+    for v, c in enumerate(hist):
+        cum += c
+        if not found_lo and cum >= total * 0.01:
+            lo, found_lo = v, True
+        if cum >= total * 0.99:
+            hi = v
+            break
+
+    lo_use = lo * 0.8                         # stay a little gentle
+    hi_use = hi + (255 - hi) * 0.3
+    scale  = min(255.0 / max(hi_use - lo_use, 1.0), 1.4)   # cap the gain
+
+    def levels(v):
+        return min(255.0, max(0.0, (v - lo_use) * scale))
+
+    orig_mean = sum(v * c for v, c in enumerate(hist)) / total
+
+    # Brightness target: lift dull photos, ease very bright ones, and for normal
+    # photos keep the brightness they already have (only the contrast improves).
+    if orig_mean < 105:
+        target = 118.0
+    elif orig_mean > 175:
+        target = 150.0
+    else:
+        target = orig_mean
+
+    def out_mean(gamma):
+        return sum(255.0 * (levels(v) / 255.0) ** gamma * c
+                   for v, c in enumerate(hist)) / total
+
+    # Find the gamma that gives the target mean (bisection; higher gamma = darker).
+    g_lo, g_hi = 0.55, 1.4                    # g_lo = brightest, g_hi = darkest
+    if out_mean(g_hi) > target:               # even the darkest setting is too bright
+        gamma = g_hi
+    elif out_mean(g_lo) < target:             # even the brightest setting is too dark
+        gamma = g_lo
+    else:
+        for _ in range(18):
+            mid = (g_lo + g_hi) / 2
+            if out_mean(mid) > target:
+                g_lo = mid
+            else:
+                g_hi = mid
+        gamma = (g_lo + g_hi) / 2
+
+    lut = [int(round(255.0 * (levels(v) / 255.0) ** gamma)) for v in range(256)]
+    if lut == list(range(256)):
+        return img
+    return img.point(lut * 3)
+
+
+# ─── Logo placement ───────────────────────────────────────────────────────────
+
+def _find_people_boxes(canvas):
+    """Rough 'person' boxes (face + body + reach of arms) in canvas coordinates."""
+    cv_img = cv2.cvtColor(np.array(canvas.convert("RGB")), cv2.COLOR_RGB2BGR)
+    gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+    faces = _get_cascade().detectMultiScale(gray, scaleFactor=1.1,
+                                            minNeighbors=4, minSize=(36, 36))
+    if len(faces) == 0:
+        return []
+    faces = faces.tolist()
+    biggest = max(f[2] * f[3] for f in faces)
+    boxes = []
+    for x, y, w, h in faces:
+        if w * h < biggest * 0.30:             # ignore tiny false positives
+            continue
+        boxes.append((x - 1.7 * w, y - 0.5 * h,       # wide: arms and hands
+                      x + w + 1.7 * w, y + h + 6.0 * h))
+    return boxes
+
+
+def _round_logo(logo, d):
+    """Logo as a round badge with a thin white ring and a soft shadow."""
+    pad = 8
+    badge = Image.new("RGBA", (d + 2 * pad, d + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", badge.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).ellipse([pad + 2, pad + 3, pad + d + 2, pad + d + 3],
+                                   fill=(0, 0, 0, 110))
+    badge = Image.alpha_composite(badge, shadow.filter(ImageFilter.GaussianBlur(3)))
+
+    face = logo.convert("RGBA").resize((d, d), Image.LANCZOS)
+    mask = Image.new("L", (d * 4, d * 4), 0)
+    ImageDraw.Draw(mask).ellipse([0, 0, d * 4 - 1, d * 4 - 1], fill=255)
+    mask = mask.resize((d, d), Image.LANCZOS)
+    bg = Image.new("RGBA", (d, d), (255, 255, 255, 255))
+    bg.alpha_composite(face)
+    badge.paste(bg, (pad, pad), mask)
+    ImageDraw.Draw(badge).ellipse([pad, pad, pad + d - 1, pad + d - 1],
+                                  outline=(255, 255, 255, 255), width=2)
+    return badge, pad
+
+
+def place_logo(canvas, logo, header_h=HEADER_H):
+    """
+    Put the logo in a corner of the photo area (canvas is the photo area only).
+    Picks the largest size, in any corner, that stays clear of every person.
+    Returns (badge_image, x, y, in_header) – in_header means no corner was free.
+    """
+    W, H = canvas.size
+    people = _find_people_boxes(canvas)
+    margin, gap = 10, 8
+
+    def clear(x0, y0, x1, y1):
+        for bx0, by0, bx1, by1 in people:
+            if x0 - gap < bx1 and x1 + gap > bx0 and y0 - gap < by1 and y1 + gap > by0:
+                return False
+        return True
+
+    d = int(W * 0.15)
+    while d >= 64:
+        corners = [                      # preference order
+            (W - margin - d, margin),                    # top right
+            (margin, margin),                            # top left
+            (W - margin - d, H - margin - d),            # bottom right
+            (margin, H - margin - d),                    # bottom left
+        ]
+        for x, y in corners:
+            if clear(x, y, x + d, y + d):
+                badge, pad = _round_logo(logo, d)
+                return badge, x - pad, y - pad, False
+        d = int(d * 0.88)
+
+    # No corner is free of people: use the header bar, which never covers a photo.
+    d = header_h - 8
+    badge, pad = _round_logo(logo, d)
+    return badge, 8 - pad, 4 - pad, True
+
+
 MAX_SIDE = 1600   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
 
 
-def load_photo(path, max_side=MAX_SIDE):
+def load_photo(path, max_side=MAX_SIDE, enhance=True):
     """Open a photo memory-safely: fast JPEG downscale, honour phone rotation, cap size."""
     img = Image.open(path)
     img.draft("RGB", (max_side, max_side))        # JPEG decodes at reduced size
     img = ImageOps.exif_transpose(img).convert("RGB")
     img.thumbnail((max_side, max_side), Image.LANCZOS)
-    return img
+    return auto_enhance(img) if enhance else img
 
 
 def generate_post(photo_paths, output_path,
                   title="CRICKET MATCH HIGHLIGHTS",
-                  academy="WHITE JERSEY CRICKET ACADEMY"):
+                  academy="WHITE JERSEY CRICKET ACADEMY",
+                  logo_path=LOGO_PATH, enhance=True):
     """
     photo_paths : list of file paths (2 or 3), laid out in the order given
     output_path : where to save the final JPEG
     title       : text shown in the header bar (e.g. the tournament name)
+    logo_path   : logo image placed in a free corner (skipped if the file is missing)
+    enhance     : automatically fix dull / dark photos (brightness and contrast)
     """
     if len(photo_paths) not in (2, 3):
         raise ValueError("Provide 2 or 3 photos.")
 
-    photos = [load_photo(path) for path in photo_paths]
+    photos = [load_photo(path, enhance=enhance) for path in photo_paths]
 
     photo_area_h = CANVAS_SIZE - HEADER_H - FOOTER_H
 
@@ -353,6 +503,13 @@ def generate_post(photo_paths, output_path,
     final.paste(photo_canvas, (0, HEADER_H))
 
     final = draw_header_footer(final, title, academy)
+
+    if logo_path and os.path.exists(logo_path):
+        logo = Image.open(logo_path)
+        badge, bx, by, in_header = place_logo(photo_canvas, logo)
+        y = by if in_header else by + HEADER_H
+        final.paste(badge, (bx, y), badge)     # badge's own alpha is the mask
+
     final.save(output_path, "JPEG", quality=92)
     print(f"Saved → {output_path}  ({final.size[0]}×{final.size[1]})")
     return output_path
@@ -372,12 +529,17 @@ def main():
                         help="Header text (e.g. tournament name)")
     parser.add_argument("--academy",  default="WHITE JERSEY CRICKET ACADEMY",
                         help="Footer academy name")
+    parser.add_argument("--logo",     default=LOGO_PATH,
+                        help="Logo image to place in a free corner")
+    parser.add_argument("--no-enhance", action="store_true",
+                        help="Turn off automatic brightness/contrast correction")
     args = parser.parse_args()
 
     if len(args.photos) not in (2, 3):
         parser.error("Provide exactly 2 or 3 photos.")
 
-    generate_post(args.photos, args.output, args.title, args.academy)
+    generate_post(args.photos, args.output, args.title, args.academy,
+                  logo_path=args.logo, enhance=not args.no_enhance)
 
 
 if __name__ == "__main__":
