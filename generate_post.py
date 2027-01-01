@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Cricket Instagram Post Generator
-Generates a 1080x1080 Instagram-ready collage from 2 or 3 cricket match photos.
+Generates a 1080x1080 Instagram-ready collage from 2 to 5 cricket match photos.
 """
 
 import argparse
@@ -16,6 +16,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter, ImageEnhance
 # ─── Constants ────────────────────────────────────────────────────────────────
 
 CANVAS_SIZE   = 1080
+MIN_PHOTOS    = 2
+MAX_PHOTOS    = 5
 HEADER_H      = 40
 FOOTER_H      = 0                  # no footer bar; photos run to the bottom edge
 GAP           = 4
@@ -38,24 +40,34 @@ def _get_cascade():
     return _cascade
 
 
-DETECT_SIDE = 640   # faces are searched on a copy this big (long side): ~6x faster than full size
+DETECT_SIDE = 640   # faces are searched on a copy this big (long side): much faster than full size
 
 
-def _detect_raw(cv_img, min_size, neighbors):
-    """Run the face detector on a small copy; return (x, y, w, h) boxes in the ORIGINAL size."""
-    h, w = cv_img.shape[:2]
-    scale = min(1.0, DETECT_SIDE / max(h, w))
-    small = cv_img if scale == 1.0 else cv2.resize(
-        cv_img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+def _detect_raw(pil_img, min_size, neighbors):
+    """Run the face detector on a small grayscale copy; return (x, y, w, h) in the ORIGINAL size."""
+    w, h = pil_img.size
+    scale = min(1.0, DETECT_SIDE / max(w, h))
+    small = pil_img if scale == 1.0 else pil_img.resize(
+        (max(1, int(w * scale)), max(1, int(h * scale))), Image.BILINEAR, reducing_gap=2.0)
+    gray = np.asarray(small.convert("L"))
     ms = max(20, int(round(min_size * scale)))
     found = _get_cascade().detectMultiScale(gray, scaleFactor=1.1,
                                             minNeighbors=neighbors, minSize=(ms, ms))
     return [[int(round(v / scale)) for v in f] for f in found.tolist()] if len(found) else []
 
 
-def detect_faces(cv_img):
-    """Return list of (x, y, w, h) face rectangles, largest first.
+def raw_faces_of(pil_img):
+    """Every face the detector finds in a photo (largest first). Detected once, then remembered."""
+    cached = pil_img.info.get("_raw_faces")
+    if cached is None:
+        cached = sorted(_detect_raw(pil_img, min_size=40, neighbors=5),
+                        key=lambda f: f[2] * f[3], reverse=True)
+        pil_img.info["_raw_faces"] = cached
+    return cached
+
+
+def detect_faces(pil_img):
+    """Faces to keep in frame when cropping, largest first.
 
     Filtering strategy (all three must pass):
       1. Face centre must be between 10% and 65% from the top - eliminates
@@ -69,12 +81,11 @@ def detect_faces(cv_img):
     If the strict filter leaves nothing, fall back to the looser top-55% rule,
     and if that also leaves nothing, return all faces unfiltered.
     """
-    faces = _detect_raw(cv_img, min_size=40, neighbors=5)
+    faces = raw_faces_of(pil_img)
     if not faces:
         return []
 
-    faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
-    img_h = cv_img.shape[0]
+    img_h = pil_img.height
     largest_area = faces[0][2] * faces[0][3]
     min_face_px  = img_h * 0.07
 
@@ -95,26 +106,19 @@ def detect_faces(cv_img):
     return faces
 
 
-def faces_of(pil_img):
-    """Detected faces for a photo, computed once and remembered on the image."""
-    cached = pil_img.info.get("_faces")
-    if cached is None:
-        cv_img = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
-        cached = detect_faces(cv_img)
-        pil_img.info["_faces"] = cached
-    return cached
+faces_of = detect_faces
 
 
-def crop_to_ratio(pil_img, target_ratio):
+def crop_box_for_ratio(pil_img, target_ratio):
     """
-    Crop pil_img (no resizing) to the given width/height ratio, positioning the
-    crop around detected faces so heads are never cut off.
+    The (left, top, width, height) box to cut from pil_img so it has the given
+    width/height ratio, placed around the detected faces so heads are never cut off.
     """
     img_w, img_h = pil_img.size
     src_ratio    = img_w / img_h
 
     if abs(src_ratio - target_ratio) < 1e-6:
-        return pil_img
+        return 0, 0, img_w, img_h
     faces = faces_of(pil_img)
 
     if src_ratio > target_ratio:
@@ -143,8 +147,15 @@ def crop_to_ratio(pil_img, target_ratio):
         else:
             top = 0 if img_h > img_w else (img_h - new_h) // 2
         left = 0
+    return left, top, new_w, new_h
 
-    return pil_img.crop((left, top, left + new_w, top + new_h))
+
+def crop_to_ratio(pil_img, target_ratio):
+    """Crop pil_img (no resizing) to the given width/height ratio, keeping faces in frame."""
+    left, top, w, h = crop_box_for_ratio(pil_img, target_ratio)
+    if (w, h) == pil_img.size:
+        return pil_img
+    return pil_img.crop((left, top, left + w, top + h))
 
 
 # How much of a photo we are willing to cut away. Beyond this, the photo is
@@ -181,19 +192,24 @@ def _blurred_backdrop(img, w, h):
 
 def fit_photo_to_panel(img, w, h):
     """
-    Return a w x h image: the photo, cropped only a little (faces kept), scaled
-    to fit, and centred on a blurred backdrop if it does not fill the panel.
+    Return (panel, place). panel is a w x h image: the photo, cropped only a little
+    (faces kept), scaled to fit, and centred on a blurred backdrop if it does not
+    fill the panel. place = (left, top, scale, ox, oy) says where photo pixel
+    (left + u, top + v) ended up in the panel: (ox + u*scale, oy + v*scale).
     """
     rr, _, _, _ = plan_panel(img.width / img.height, w, h)
-    region = crop_to_ratio(img, rr)
+    left, top, rw, rh = crop_box_for_ratio(img, rr)
+    region = img if (rw, rh) == img.size else img.crop((left, top, left + rw, top + rh))
     scale = min(w / region.width, h / region.height)
     sw, sh = max(1, round(region.width * scale)), max(1, round(region.height * scale))
-    sharp = region.resize((sw, sh), Image.LANCZOS)
+    sharp = region.resize((sw, sh), Image.BICUBIC, reducing_gap=2.0)
     if sw >= w - 1 and sh >= h - 1:
-        return sharp.resize((w, h), Image.LANCZOS)
+        scale = max(w / region.width, h / region.height)
+        return sharp.resize((w, h), Image.BICUBIC), (left, top, scale, 0, 0)
     panel = _blurred_backdrop(img, w, h)
-    panel.paste(sharp, ((w - sw) // 2, (h - sh) // 2))
-    return panel
+    ox, oy = (w - sw) // 2, (h - sh) // 2
+    panel.paste(sharp, (ox, oy))
+    return panel, (left, top, scale, ox, oy)
 
 
 # ─── Drawing helpers ──────────────────────────────────────────────────────────
@@ -267,59 +283,111 @@ def draw_header(canvas, title_text):
 
 # ─── Layout builders ──────────────────────────────────────────────────────────
 
-def _candidate_layouts(n, W, H):
-    """Return a list of layouts; each layout is a list of n (x, y, w, h) rects."""
-    g = GAP
-    hw, hh = (W - g) // 2, (H - g) // 2
-    rw, rh = W - hw - g, H - hh - g          # remainder after a half split
-    if n == 2:
-        return [
-            [(0, 0, hw, H), (hw + g, 0, rw, H)],          # side by side
-            [(0, 0, W, hh), (0, hh + g, W, rh)],          # stacked
-        ]
-    tw = (W - 2 * g) // 3
-    th = (H - 2 * g) // 3
-    return [
-        # one wide on top, two below
-        [(0, 0, W, hh), (0, hh + g, hw, rh), (hw + g, hh + g, rw, rh)],
-        # one wide on bottom, two above
-        [(0, hh + g, W, rh), (0, 0, hw, hh), (hw + g, 0, rw, hh)],
-        # one tall on left, two stacked on right
-        [(0, 0, hw, H), (hw + g, 0, rw, hh), (hw + g, hh + g, rw, rh)],
-        # one tall on right, two stacked on left
-        [(hw + g, 0, rw, H), (0, 0, hw, hh), (0, hh + g, hw, rh)],
-        # three columns
-        [(0, 0, tw, H), (tw + g, 0, tw, H), (2 * (tw + g), 0, W - 2 * (tw + g), H)],
-        # three rows
-        [(0, 0, W, th), (0, th + g, W, th), (0, 2 * (th + g), W, H - 2 * (th + g))],
-    ]
+def _justified(ratios, groups, W, H, gap):
+    """
+    Lay photos out in rows. Each row's photos share its height and get widths in
+    proportion to their aspect ratios; row heights share the total height H.
+    groups: list of rows, each a list of photo indices.  Returns {index: (x, y, w, h)}.
+    """
+    nat = [(W - gap * (len(g) - 1)) / sum(ratios[i] for i in g) for g in groups]
+    avail_h = H - gap * (len(groups) - 1)
+    scale = avail_h / sum(nat)
+
+    heights, acc, prev = [], 0.0, 0
+    for k, nh in enumerate(nat):
+        acc += nh * scale
+        edge = avail_h if k == len(nat) - 1 else round(acc)
+        heights.append(max(1, edge - prev))
+        prev = edge
+
+    rects, y = {}, 0
+    for g, h in zip(groups, heights):
+        avail_w = W - gap * (len(g) - 1)
+        total_r = sum(ratios[i] for i in g)
+        x, accw, prevw = 0, 0.0, 0
+        for j, i in enumerate(g):
+            accw += avail_w * ratios[i] / total_r
+            edge = avail_w if j == len(g) - 1 else round(accw)
+            w = max(1, edge - prevw)
+            prevw = edge
+            rects[i] = (x, y, w, h)
+            x += w + gap
+        y += h + gap
+    return rects
 
 
-def _panel_score(img, w, h):
-    """Higher is better: sharp coverage of the panel, penalising lost width/height."""
-    _, wk, hk, coverage = plan_panel(img.width / img.height, w, h)
-    return coverage * (wk ** 3) * hk
+def _justified_columns(ratios, groups, W, H, gap):
+    """Same idea turned on its side: each group is a column of stacked photos."""
+    t = _justified([1.0 / r for r in ratios], groups, H, W, gap)
+    return {i: (y, x, h, w) for i, (x, y, w, h) in t.items()}
+
+
+MAX_GROUPS = 3   # at most 3 rows (or 3 columns): keeps every panel a decent size
+
+
+def _candidate_layouts(ratios, W, H):
+    """Yield layouts as {photo index: (x, y, w, h)}: every way to split the photos into rows or columns."""
+    n = len(ratios)
+    for k in range(1, min(MAX_GROUPS, n) + 1):
+        for assign in itertools.product(range(k), repeat=n):
+            if len(set(assign)) < k:
+                continue
+            groups = [[i for i in range(n) if assign[i] == b] for b in range(k)]
+            yield _justified(ratios, groups, W, H, GAP)
+            yield _justified_columns(ratios, groups, W, H, GAP)
+
+
+GROUP_WEIGHT = 2.0   # a landscape / many-face team photo deserves about twice a portrait's space
+
+
+def _importance(img):
+    """Relative share of the post a photo should get: team photos get more room."""
+    wide = img.width / img.height >= 1.2
+    return GROUP_WEIGHT if wide or len(detect_faces(img)) >= 4 else 1.0
+
+
+def _layout_score(ratios, weights, rects, W, H):
+    """Higher is better: well-filled panels, little cropped away, sizes in proportion to importance."""
+    total_w = sum(weights)
+    quality, deficit = 0.0, 0.0
+    for i, (x, y, w, h) in rects.items():
+        share = (w * h) / (W * H)
+        _, wk, hk, coverage = plan_panel(ratios[i], w, h)
+        size_ok = min(1.0, min(w, h) / 240.0)            # discourage tiny slivers
+        quality += share * coverage * (wk ** 3) * hk * size_ok
+        # a big panel is fine; a panel much smaller than its importance deserves is not
+        deficit += max(0.0, 0.6 * weights[i] / total_w - share)
+    balance = max(0.0, 1.0 - 3.0 * deficit)
+    # tiny tie-break: keep the photos in reading order if everything else is equal
+    order = sorted(rects, key=lambda i: (rects[i][1], rects[i][0]))
+    return quality * balance + (0.002 if order == sorted(rects) else 0.0)
 
 
 def choose_layout(photos, W, H):
-    """Pick the layout and photo-to-panel assignment that shows the photos best."""
+    """Pick the arrangement that shows these photos best. Returns rects, one per photo (same order)."""
+    ratios  = [im.width / im.height for im in photos]
+    weights = [_importance(im) for im in photos]
     best_score, best = -1.0, None
-    for rects in _candidate_layouts(len(photos), W, H):
-        for perm in itertools.permutations(range(len(photos))):
-            score = sum(_panel_score(photos[i], r[2], r[3])
-                        for i, r in zip(perm, rects))
-            if score > best_score + 1e-9:      # strict: ties keep upload order
-                best_score, best = score, (rects, perm)
-    return best
+    for rects in _candidate_layouts(ratios, W, H):
+        score = _layout_score(ratios, weights, rects, W, H)
+        if score > best_score + 1e-9:                    # strict: ties keep the first found
+            best_score, best = score, rects
+    return [best[i] for i in range(len(photos))]
 
 
 def build_layout(photos, photo_area_h):
-    """Arrange 2 or 3 photos on a CANVAS_SIZE x photo_area_h canvas based on their shapes."""
-    rects, perm = choose_layout(photos, CANVAS_SIZE, photo_area_h)
+    """
+    Arrange 2 to 5 photos on a CANVAS_SIZE x photo_area_h canvas based on their shapes.
+    Returns (canvas, people_boxes) - the boxes tell the logo where NOT to go.
+    """
+    rects = choose_layout(photos, CANVAS_SIZE, photo_area_h)
     canvas = Image.new("RGB", (CANVAS_SIZE, photo_area_h), BG_COLOR)
-    for i, (x, y, w, h) in zip(perm, rects):
-        canvas.paste(fit_photo_to_panel(photos[i], w, h), (x, y))
-    return canvas
+    places = []
+    for photo, (x, y, w, h) in zip(photos, rects):
+        panel, place = fit_photo_to_panel(photo, w, h)
+        canvas.paste(panel, (x, y))
+        places.append(place)
+    return canvas, _people_boxes(photos, rects, places)
 
 
 # ─── Main generation function ─────────────────────────────────────────────────
@@ -393,24 +461,44 @@ def auto_enhance(img):
 
 # ─── Logo placement ───────────────────────────────────────────────────────────
 
-def _find_people_boxes(canvas):
-    """Rough 'person' boxes (face + body + reach of arms) in canvas coordinates."""
-    cv_img = cv2.cvtColor(np.array(canvas.convert("RGB")), cv2.COLOR_RGB2BGR)
-    faces = _detect_raw(cv_img, min_size=36, neighbors=4)
-    if not faces:
-        return []
-    biggest = max(f[2] * f[3] for f in faces)
+def _people_boxes(photos, rects, places):
+    """
+    Where the people are on the finished canvas, as keep-out boxes.
+    Faces found in each ORIGINAL photo are mapped onto the canvas, so even small
+    faces in a team photo are known. Each face becomes a box that also covers the
+    arms (wide) and body (tall), clipped to its own panel. A photo with no
+    detectable faces, or a team photo, is kept entirely clear.
+    """
     boxes = []
-    for x, y, w, h in faces:
-        if w * h < biggest * 0.30:             # ignore tiny false positives
+    for img, (px, py, pw, ph), (left, top, scale, ox, oy) in zip(photos, rects, places):
+        faces = raw_faces_of(img)
+        if faces:
+            biggest = faces[0][2] * faces[0][3]
+            faces = [f for f in faces if f[2] * f[3] >= biggest * 0.30]
+        if len(faces) == 0 or len(faces) >= 3:
+            boxes.append((px, py, px + pw, py + ph))
             continue
-        boxes.append((x - 1.7 * w, y - 0.5 * h,       # wide: arms and hands
-                      x + w + 1.7 * w, y + h + 6.0 * h))
+        for fx, fy, fw, fh in faces:
+            cx, cy = px + ox + (fx - left) * scale, py + oy + (fy - top) * scale
+            cw, ch = fw * scale, fh * scale
+            x0, y0 = cx - 1.7 * cw, cy - 0.5 * ch
+            x1, y1 = cx + cw + 1.7 * cw, cy + ch + 6.0 * ch
+            boxes.append((max(x0, px), max(y0, py), min(x1, px + pw), min(y1, py + ph)))
     return boxes
 
 
+_badge_cache = {}
+
+
 def _round_logo(logo, d):
-    """Logo as a round badge with a thin white ring and a soft shadow."""
+    """Logo as a round badge with a thin white ring and a soft shadow (cached per size)."""
+    key = (id(logo), d)
+    if key not in _badge_cache:
+        _badge_cache[key] = _render_badge(logo, d)
+    return _badge_cache[key]
+
+
+def _render_badge(logo, d):
     pad = 8
     badge = Image.new("RGBA", (d + 2 * pad, d + 2 * pad), (0, 0, 0, 0))
     shadow = Image.new("RGBA", badge.size, (0, 0, 0, 0))
@@ -430,14 +518,27 @@ def _round_logo(logo, d):
     return badge, pad
 
 
-def place_logo(canvas, logo, header_h=HEADER_H):
+_logo_cache = {}
+
+
+def _load_logo(path):
+    """Open the logo once and keep a 400 px copy: plenty for a badge of at most ~165 px."""
+    key = (path, os.path.getmtime(path))
+    if key not in _logo_cache:
+        img = Image.open(path).convert("RGBA")
+        img.thumbnail((400, 400), Image.LANCZOS)
+        _logo_cache.clear()
+        _logo_cache[key] = img
+    return _logo_cache[key]
+
+
+def place_logo(canvas, logo, people, header_h=HEADER_H):
     """
     Put the logo in a corner of the photo area (canvas is the photo area only).
     Picks the largest size, in any corner, that stays clear of every person.
     Returns (badge_image, x, y, in_header) – in_header means no corner was free.
     """
     W, H = canvas.size
-    people = _find_people_boxes(canvas)
     margin, gap = 10, 8
 
     def clear(x0, y0, x1, y1):
@@ -466,15 +567,19 @@ def place_logo(canvas, logo, header_h=HEADER_H):
     return badge, 8 - pad, 4 - pad, True
 
 
-MAX_SIDE = 1400   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
+MAX_SIDE = 1200   # photos are shrunk to this on load: keeps memory low, quality is plenty for 1080px
 
 
 def load_photo(path, max_side=MAX_SIDE, enhance=True):
     """Open a photo memory-safely: fast JPEG downscale, honour phone rotation, cap size."""
     img = Image.open(path)
     img.draft("RGB", (max_side, max_side))        # JPEG decodes at reduced size
-    img = ImageOps.exif_transpose(img).convert("RGB")
-    img.thumbnail((max_side, max_side), Image.LANCZOS)
+    if img.getexif().get(0x0112, 1) != 1:          # only rotate if the phone marked it
+        img = ImageOps.exif_transpose(img)
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    if max(img.size) > max_side:
+        img.thumbnail((max_side, max_side), Image.BICUBIC, reducing_gap=2.0)
     return auto_enhance(img) if enhance else img
 
 
@@ -488,14 +593,14 @@ def generate_post(photo_paths, output_path,
     logo_path   : logo image placed in a free corner (skipped if the file is missing)
     enhance     : automatically fix dull / dark photos (brightness and contrast)
     """
-    if len(photo_paths) not in (2, 3):
-        raise ValueError("Provide 2 or 3 photos.")
+    if not MIN_PHOTOS <= len(photo_paths) <= MAX_PHOTOS:
+        raise ValueError(f"Provide {MIN_PHOTOS} to {MAX_PHOTOS} photos.")
 
     photos = [load_photo(path, enhance=enhance) for path in photo_paths]
 
     photo_area_h = CANVAS_SIZE - HEADER_H - FOOTER_H
 
-    photo_canvas = build_layout(photos, photo_area_h)
+    photo_canvas, people = build_layout(photos, photo_area_h)
 
     # Assemble full 1080×1080 canvas
     final = Image.new("RGB", (CANVAS_SIZE, CANVAS_SIZE), BG_COLOR)
@@ -504,12 +609,12 @@ def generate_post(photo_paths, output_path,
     final = draw_header(final, title)
 
     if logo_path and os.path.exists(logo_path):
-        logo = Image.open(logo_path)
-        badge, bx, by, in_header = place_logo(photo_canvas, logo)
+        logo = _load_logo(logo_path)
+        badge, bx, by, in_header = place_logo(photo_canvas, logo, people)
         y = by if in_header else by + HEADER_H
         final.paste(badge, (bx, y), badge)     # badge's own alpha is the mask
 
-    final.save(output_path, "JPEG", quality=92)
+    final.save(output_path, "JPEG", quality=90)
     print(f"Saved → {output_path}  ({final.size[0]}×{final.size[1]})")
     return output_path
 
@@ -521,7 +626,7 @@ def main():
         description="Generate a 1080×1080 Instagram cricket post collage."
     )
     parser.add_argument("--photos",   nargs="+", required=True,
-                        help="2 or 3 photo file paths")
+                        help="2 to 5 photo file paths")
     parser.add_argument("--output",   default="instagram_post.jpg",
                         help="Output JPEG filename")
     parser.add_argument("--title",    default="CRICKET MATCH HIGHLIGHTS",
@@ -532,8 +637,8 @@ def main():
                         help="Turn off automatic brightness/contrast correction")
     args = parser.parse_args()
 
-    if len(args.photos) not in (2, 3):
-        parser.error("Provide exactly 2 or 3 photos.")
+    if not MIN_PHOTOS <= len(args.photos) <= MAX_PHOTOS:
+        parser.error(f"Provide {MIN_PHOTOS} to {MAX_PHOTOS} photos.")
 
     generate_post(args.photos, args.output, args.title,
                   logo_path=args.logo, enhance=not args.no_enhance)

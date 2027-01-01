@@ -12,6 +12,7 @@ import time
 import pathlib
 
 from flask import Flask, request, jsonify, send_file, render_template
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
 from generate_post import generate_post
@@ -78,8 +79,8 @@ def generate():
         uploads = [f for f in request.files.getlist("photos") if f and f.filename]
         if len(uploads) < 2:
             return jsonify({"error": "Please choose at least 2 photos."}), 400
-        if len(uploads) > 3:
-            return jsonify({"error": "Please choose at most 3 photos."}), 400
+        if len(uploads) > 5:
+            return jsonify({"error": "Please choose at most 5 photos."}), 400
 
         photo_paths = []
         for f in uploads:
@@ -103,6 +104,8 @@ def generate():
 
         return jsonify({"preview_url": f"/preview/{filename}", "filename": filename})
 
+    except HTTPException:
+        raise    # let the 413 / 400 handlers above answer with the right status
     except Exception as exc:
         return jsonify({"error": f"Generation failed: {exc}"}), 500
 

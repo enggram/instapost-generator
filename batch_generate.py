@@ -45,13 +45,13 @@ def main():
         n_slots = len(slots)
 
         if n_slots < 2:
-            print(f"Set {set_num}: only {n_slots} photo(s) — skipping (need 2 or 3).")
+            print(f"Set {set_num}: only {n_slots} photo(s) — skipping (need 2 to 5).")
             continue
-        if n_slots > 3:
-            print(f"Set {set_num}: {n_slots} photos found — using first 3 slots.")
+        if n_slots > 5:
+            print(f"Set {set_num}: {n_slots} photos found — using first 5 slots.")
 
-        # Collect photos in slot order (1, 2, 3)
-        ordered_slots = sorted(slots.keys())[:3]
+        # Collect photos in slot order (1, 2, 3, ...)
+        ordered_slots = sorted(slots.keys())[:5]
         photos = [slots[s] for s in ordered_slots]
 
         output = os.path.join(directory, f"output_set{set_num}.jpg")

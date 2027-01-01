@@ -239,10 +239,10 @@
       <p>Generate Instagram-ready match highlights</p>
     </div>
 
-    <!-- Single upload: choose 2 or 3 photos at once -->
+    <!-- Single upload: choose 2 to 5 photos at once -->
     <div class="file-zone" id="drop-zone">
       <input type="file" id="files" accept="image/*" multiple />
-      <span class="file-zone-label" id="zone-label">📷 Tap to choose 2 or 3 photos</span>
+      <span class="file-zone-label" id="zone-label">📷 Tap to choose 2 to 5 photos</span>
       <div class="thumbs" id="thumbs"></div>
     </div>
     <div class="hint" id="file-count">Select all photos together in one go.</div>
@@ -277,7 +277,7 @@
   </div>
 
   <script>
-    var MAX_PHOTOS = 3, MIN_PHOTOS = 2, MAX_SIDE = 1600;
+    var MAX_PHOTOS = 5, MIN_PHOTOS = 2, MAX_SIDE = 1600;
     var previewFilename = null;
     var chosenFiles = [];
 
@@ -308,7 +308,7 @@
       var n = chosenFiles.length;
       document.getElementById('zone-label').textContent =
         n ? ('✅ ' + n + ' photo' + (n > 1 ? 's' : '') + ' selected - tap to change')
-          : '📷 Tap to choose 2 or 3 photos';
+          : '📷 Tap to choose 2 to 5 photos';
       document.getElementById('file-count').textContent =
         n === 1 ? 'Add at least one more photo.' :
         n >= MIN_PHOTOS ? 'Ready to generate.' : 'Select all photos together in one go.';
