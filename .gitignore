@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .DS_Store
 output_set*.jpg
+
+# Local test/sample images
+/[1-5].jpeg
+sample_5photos_*
